@@ -1,0 +1,148 @@
+{
+  "schema": "pharmadesk.demo.scenario_evidence/2",
+  "generated_for": "PharmaDesk demo scenario",
+  "state": "after_scenarios",
+  "run_started_at": "2026-11-21T21:47:30.200507+00:00",
+  "run_finished_at": "2026-11-21T21:47:33.362428+00:00",
+  "today_local": "2026-11-21",
+  "scenario_business_date": "2026-11-21",
+  "open_shift_after": "2026-11-21",
+  "usable_for_new_sale": true,
+  "counts_before_scenarios": {
+    "products": 20,
+    "product_units": 20,
+    "barcodes": 20,
+    "categories": 7,
+    "manufacturers": 5,
+    "suppliers": 3,
+    "customers": 4,
+    "batches": 22,
+    "purchase_invoices": 6,
+    "sales": 0,
+    "sale_returns": 0,
+    "customer_payments": 0,
+    "expenses": 0,
+    "users": 2,
+    "audit_log": 58,
+    "stock_movements": 22,
+    "open_shifts": 1
+  },
+  "counts_after_scenarios": {
+    "products": 20,
+    "product_units": 20,
+    "barcodes": 20,
+    "categories": 7,
+    "manufacturers": 5,
+    "suppliers": 3,
+    "customers": 4,
+    "batches": 24,
+    "purchase_invoices": 7,
+    "sales": 2,
+    "sale_returns": 1,
+    "customer_payments": 1,
+    "expenses": 0,
+    "users": 2,
+    "audit_log": 69,
+    "stock_movements": 27,
+    "open_shifts": 1
+  },
+  "reports": {
+    "today_gross_sales": "215.0000",
+    "shift_day_gross_sales": "215.0000"
+  },
+  "database": {
+    "path": "D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db",
+    "sha256_start": "1B5445A6579D0FBC7C1845B62AA75DAA5B480D32AAA5B854AE437A024A9970A3",
+    "sha256_end": "A8ADA60BB2A652B851F0A08D97F2BD3319765705901DD175621D0763020D5A83",
+    "size_bytes": 724992,
+    "wal_bytes": 0,
+    "journal_mode": "wal",
+    "schema_version": "8",
+    "integrity_ok": true,
+    "integrity_detail": "ok",
+    "foreign_key_violations": 0
+  },
+  "isolation": {
+    "development_database": "D:\\سيستم الصيدليه\\.devdata\\data\\pharmadesk.db",
+    "development_present": true,
+    "development_sha256_start": "E8AC2AE77316CACED39E94755F16DC85AAB42545BF8DDE2016D1FDE21D7862C1",
+    "development_sha256_end": "E8AC2AE77316CACED39E94755F16DC85AAB42545BF8DDE2016D1FDE21D7862C1",
+    "development_mtime_start": 1794904807.5725417,
+    "development_mtime_end": 1794904807.5725417,
+    "development_unchanged": true
+  },
+  "scenarios": [
+    {
+      "step": 1,
+      "name": "تسجيل الدخول عبر نافذة الدخول",
+      "status": "PASS",
+      "detail": "user=demo_admin role=ADMIN permissions=44 must_change=False"
+    },
+    {
+      "step": 2,
+      "name": "لوحة التحكم وفتح كل صفحات الواجهة",
+      "status": "PASS",
+      "detail": "products=20 low_stock=0 expiring=2 page_count=17"
+    },
+    {
+      "step": 3,
+      "name": "تسجيل فاتورة شراء وسداد جزئي",
+      "status": "PASS",
+      "detail": "invoice=7 payment=1 balance=3945.0000"
+    },
+    {
+      "step": 4,
+      "name": "بيع نقدي",
+      "status": "PASS",
+      "detail": "sale=1 doc=SAL-2026-000001 total=50.0000 change=50.0000"
+    },
+    {
+      "step": 5,
+      "name": "بيع آجل وتحصيل جزئي",
+      "status": "PASS",
+      "detail": "sale=2 due=165.0000 collection=1 customer_balance=100.0000"
+    },
+    {
+      "step": 6,
+      "name": "مرتجع عميل",
+      "status": "PASS",
+      "detail": "return=1 sale=1 qty=1 disposition=restock"
+    },
+    {
+      "step": 7,
+      "name": "المخزون والتشغيلات والصلاحية وFEFO",
+      "status": "PASS",
+      "detail": "batches=24 stock_rows=20 expiry_rows=2 fefo_first=B-2614@2026-12-25"
+    },
+    {
+      "step": 8,
+      "name": "إغلاق الوردية",
+      "status": "PASS",
+      "detail": "shift=1 sales=215.0000 credit=165.0000 expenses=0.0000 expected=290.0000 variance=0.0000"
+    },
+    {
+      "step": 9,
+      "name": "التقارير المالية",
+      "status": "PASS",
+      "detail": "business_date=2026-11-21 gross=215.0000 returns_cash=25.0000 net_after_returns=190.0000 cogs=120.8300 profit=69.1700 expenses=0.0000 report_days=1 expense_rows=0"
+    },
+    {
+      "step": 10,
+      "name": "نسخة احتياطية واستعادة داخل Demo",
+      "status": "PASS",
+      "detail": "backup=pharmadesk-20261121-234732-360864.pdbk.zip verified=True invoices 7->8->7 integrity=ok audit=ok"
+    },
+    {
+      "step": 11,
+      "name": "إعادة التشغيل بعد الاستعادة (تحقق إضافي)",
+      "status": "PASS",
+      "detail": "login=ok sales=2 batches=24 db=D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db"
+    },
+    {
+      "step": 12,
+      "name": "وردية جديدة جاهزة للعرض",
+      "status": "PASS",
+      "detail": "shift=2 business_date=2026-11-21 opening_float=500.0000"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "state": "after_scenarios",
+  "demo": {
+    "path": "D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db",
+    "sha256": "C9397FF08B136EE9F1FA3A70A0E1C1BB78C5E9751619F4AA26B968FD2DE69B77",
+    "size_bytes": 724992,
+    "mtime_utc": "2026-11-21T22:30:41.469254+00:00",
+    "wal_bytes": 0,
+    "journal_mode": "wal",
+    "schema_version": "8",
+    "integrity_ok": true,
+    "integrity_detail": "ok",
+    "foreign_key_violations": 0
+  },
+  "counts": {
+    "products": 20,
+    "product_units": 20,
+    "barcodes": 20,
+    "categories": 7,
+    "manufacturers": 5,
+    "suppliers": 3,
+    "customers": 4,
+    "batches": 24,
+    "purchase_invoices": 7,
+    "sales": 2,
+    "sale_returns": 1,
+    "customer_payments": 1,
+    "expenses": 0,
+    "users": 2,
+    "audit_log": 69,
+    "stock_movements": 27,
+    "settings": 21,
+    "open_shifts": 1,
+    "closed_shifts": 1
+  },
+  "identity": {
+    "pharmacy.address": "شارع 100 — حي العرض التجريبي — مدينة افتراضية",
+    "pharmacy.license_no": "DEMO-LIC-0000",
+    "pharmacy.name": "صيدلية النور — عرض تجريبي",
+    "pharmacy.phone": "0100 000 0000",
+    "pharmacy.tax_id": "DEMO-TAX-0000"
+  },
+  "shifts": {
+    "open_business_dates": [
+      "2026-11-22"
+    ],
+    "closed": 1
+  },
+  "sales_by_business_date": {
+    "2026-11-22": 2
+  },
+  "scenario_evidence": {
+    "file": "scenario_results.json",
+    "state": "after_scenarios",
+    "sha256_end": "C9397FF08B136EE9F1FA3A70A0E1C1BB78C5E9751619F4AA26B968FD2DE69B77",
+    "matches_current_database": true
+  },
+  "schema": "pharmadesk.demo.final_state/2",
+  "generated_for": "PharmaDesk demo workspace",
+  "generated_at_utc": "2026-11-21T22:30:41.883475+00:00",
+  "generated_at_local": "2026-11-22T00:30:41.883475+02:00",
+  "notes": [
+    "state=fresh_seed: counts describe a freshly seeded demo before any scenario.",
+    "state=after_scenarios: counts describe the demo after run_scenarios.py, including the reopened shift for the local day.",
+    "The development database is only hashed for isolation; its contents are never read or copied."
+  ],
+  "isolation": {
+    "development_database": "D:\\سيستم الصيدليه\\.devdata\\data\\pharmadesk.db",
+    "development_present": true,
+    "development_sha256": "E8AC2AE77316CACED39E94755F16DC85AAB42545BF8DDE2016D1FDE21D7862C1",
+    "development_mtime_utc": "2026-11-17T08:40:07.572542+00:00",
+    "development_opened": false
+  }
+}

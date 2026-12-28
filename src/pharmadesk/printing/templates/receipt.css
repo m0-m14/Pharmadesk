@@ -1,0 +1,329 @@
+/*
+ * A receipt is a narrow, monochrome document.  The CSS keeps the layout in
+ * millimetres so the browser measurement and the PDF page share one unit
+ * system.  All colours are print-safe and survive `printToPdf`.
+ */
+
+@page {
+  margin: 0;
+}
+
+:root {
+  --ink: #101828;
+  --muted: #5b6472;
+  --rule: #c7ced6;
+  --accent: #14532d;
+  --danger: #b42318;
+  --paper: #ffffff;
+  --canvas: #eef1f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+body {
+  font-family: "Segoe UI", Tahoma, "Noto Naskh Arabic", Arial, sans-serif;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.receipt {
+  width: {{CONTENT_WIDTH_MM}}mm;
+  padding: {{CONTENT_PADDING_MM}}mm;
+  margin: 0 auto;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+html[data-paper="58mm"] .receipt {
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+html[data-paper="a4"] body {
+  font-size: 12.5px;
+}
+
+html[data-paper="a4"] .receipt {
+  width: 180mm;
+  /* The 15 mm page margins come from the PDF page layout (QPageLayout), so the
+     element must stay shorter than the 267 mm printable height to never spill
+     a blank page. */
+  min-height: 260mm;
+  padding: 0;
+}
+
+@media screen {
+  .receipt {
+    box-shadow: 0 6px 24px rgb(16 24 40 / 12%);
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff;
+  }
+
+  /* Keep the horizontal centring: the page width is the nominal roll width,
+     while the content column is the conservative printable width. */
+  .receipt {
+    box-shadow: none;
+  }
+}
+
+/* ------------------------------------------------------------ pharmacy head */
+
+.pharmacy {
+  text-align: center;
+  padding-bottom: 5px;
+  border-bottom: 1.5px solid var(--ink);
+}
+
+.pharmacy-name {
+  margin: 0 0 2px;
+  font-size: 1.5em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.pharmacy-name:empty {
+  display: none;
+}
+
+.pharmacy-line {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+
+.pharmacy-line.legal {
+  font-size: 0.85em;
+}
+
+.pharmacy-line:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- banners */
+
+.banner {
+  margin: 6px 0;
+  padding: 3px 6px;
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+  font-size: 0.9em;
+  font-weight: 600;
+  text-align: center;
+}
+
+.banner.void {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* ------------------------------------------------------------------- meta */
+
+.meta {
+  margin: 6px 0 2px;
+}
+
+.meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.93em;
+}
+
+.meta-label {
+  color: var(--muted);
+}
+
+.meta-value {
+  font-weight: 600;
+  text-align: left;
+}
+
+/* ------------------------------------------------------------------ items */
+
+.items {
+  margin-top: 5px;
+}
+
+.items-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+.items-table th {
+  padding: 3px 2px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.84em;
+  font-weight: 600;
+  text-align: right;
+}
+
+.items-table td {
+  padding: 3px 2px;
+  border-bottom: 1px dotted var(--rule);
+  vertical-align: top;
+}
+
+.items-table .col-total {
+  width: 18mm;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.items-table .col-discount {
+  display: none;
+  width: 14mm;
+  color: var(--accent);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.items-table.has-line-discounts .col-discount {
+  display: table-cell;
+}
+
+.item-name {
+  display: block;
+  font-weight: 600;
+}
+
+.item-detail {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.item-returned {
+  display: block;
+  color: var(--danger);
+  font-size: 0.8em;
+}
+
+.item-returned:empty {
+  display: none;
+}
+
+/* ----------------------------------------------------------------- totals */
+
+.totals {
+  margin-top: 6px;
+  padding-top: 4px;
+  border-top: 1.5px solid var(--ink);
+  break-inside: avoid;
+}
+
+.total-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 1px 0;
+  font-size: 0.95em;
+}
+
+.total-label {
+  color: var(--muted);
+}
+
+.total-value {
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.total-row.grand {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule);
+  font-size: 1.18em;
+}
+
+.total-row.grand .total-label {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.total-row.grand .total-value {
+  font-weight: 700;
+}
+
+.total-row.discount .total-value {
+  color: var(--accent);
+}
+
+.total-row.due .total-value {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+/* ------------------------------------------------------- notes and footer */
+
+.note {
+  margin: 6px 0 0;
+  font-size: 0.9em;
+  color: var(--muted);
+}
+
+.footer {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.9em;
+  text-align: center;
+}
+
+.footer:empty {
+  display: none;
+}
+
+.end-rule {
+  margin-top: 8px;
+  border-top: 1px dashed var(--rule);
+}
+
+/* -------------------------------------------------------------- A4 polish */
+
+html[data-paper="a4"] .pharmacy {
+  padding-bottom: 10px;
+  border-bottom-width: 2px;
+}
+
+html[data-paper="a4"] .pharmacy-name {
+  font-size: 1.9em;
+}
+
+html[data-paper="a4"] .meta {
+  margin: 10px 0 4px;
+}
+
+html[data-paper="a4"] .items-table th,
+html[data-paper="a4"] .items-table td {
+  padding: 5px 4px;
+}
+
+html[data-paper="a4"] .item-row {
+  break-inside: avoid;
+}
+
+html[data-paper="a4"] .totals {
+  margin-top: 10px;
+  padding-top: 6px;
+}

@@ -1,0 +1,31 @@
+{
+  "generated_at": "2026-11-16",
+  "purpose": "Final delivered state of the PharmaDesk demo workspace",
+  "demo_database": "D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db",
+  "development_database": "D:\\سيستم الصيدليه\\.devdata\\data\\pharmadesk.db",
+  "demo_sha256": "FD835F5B83244AC745E150737A88FBD9EF215F97602A8B2C6AE0AAC2FCCA121F",
+  "development_sha256": "6B7BF444CC8982FE918483A12022933F0BE30ECD1CEAFD4972606DA03E95773A",
+  "development_last_write": "2026-11-15T15:13:12",
+  "demo_wal_bytes": 0,
+  "schema_version": "8",
+  "counts": {
+    "products": 12,
+    "suppliers": 2,
+    "customers": 3,
+    "batches": 14,
+    "purchase_invoices": 4,
+    "sales": 0,
+    "users": 2,
+    "open_shifts": 1
+  },
+  "verification_run": {
+    "evidence_file": "scenario_results.json",
+    "demo_sha256_end": "1D2270ADA6DE88BB189AE74102A9BCC691E4486C65DA12BF316EC94C96C577F4",
+    "development_sha256_start": "6B7BF444CC8982FE918483A12022933F0BE30ECD1CEAFD4972606DA03E95773A",
+    "development_sha256_end": "6B7BF444CC8982FE918483A12022933F0BE30ECD1CEAFD4972606DA03E95773A",
+    "development_unchanged": true,
+    "passed": 11,
+    "failed": 0
+  },
+  "note": "The demo database was rebuilt from scratch after the verification run so the presentation starts with an open shift and no sales. Only synthetic demo data is stored."
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "pharmadesk.catalog.sources/1",
+  "sources": [
+    {
+      "id": "primary",
+      "role": "primary",
+      "repository": "mahmoudfalous/eg-drugs",
+      "branch": "main",
+      "path": "data/eg_drugs.csv",
+      "format": "eg_drugs_v1"
+    },
+    {
+      "id": "fallback",
+      "role": "fallback",
+      "repository": "karem505/egyptian-drug-database",
+      "branch": "main",
+      "path": "data/egyptian-drugs.csv",
+      "format": "egyptian_drugs_v1"
+    }
+  ]
+}

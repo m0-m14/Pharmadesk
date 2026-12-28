@@ -1,0 +1,441 @@
+"""Customers: records, statements, collections, aging and write-offs."""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QTableWidget,
+    QWidget,
+)
+
+from pharmadesk.application.dto import CustomerRow, LedgerRow
+from pharmadesk.application.permissions import (
+    CREDIT_COLLECT,
+    CREDIT_WRITEOFF,
+    CUSTOMERS_EDIT,
+)
+from pharmadesk.bootstrap.container import AppContainer
+from pharmadesk.domain.money import Money
+from pharmadesk.ui.formatting import ledger_entry_text, money_text
+from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.widgets import (
+    Card,
+    FormDialog,
+    MoneyEdit,
+    PageHeader,
+    SectionTitle,
+    attempt,
+    attempt_value,
+    configure_table,
+    danger_button,
+    fill_table,
+    ghost_button,
+    primary_button,
+    selected_id,
+    warning,
+)
+
+
+def _optional_money(text: str) -> Money | None:
+    from pharmadesk.ui.formatting import parse_money
+
+    return parse_money(text) if text.strip() else None
+
+
+class CustomerDialog(FormDialog):
+    def __init__(
+        self,
+        container: AppContainer,
+        parent: QWidget | None = None,
+        customer: CustomerRow | None = None,
+    ) -> None:
+        super().__init__("تعديل عميل" if customer else "عميل جديد", parent)
+        self.container = container
+        self.customer = customer
+        form = QFormLayout()
+        self.name = QLineEdit(customer.name_ar if customer else "")
+        self.phone = QLineEdit(customer.phone if customer else "")
+        self.address = QLineEdit(customer.address if customer else "")
+        self.credit_limit = QLineEdit(
+            f"{customer.credit_limit.amount:.2f}" if customer and customer.credit_limit else ""
+        )
+        self.credit_limit.setPlaceholderText("اتركه فارغًا لعدم تحديد حد ائتمان")
+        self.opening = MoneyEdit()
+        form.addRow("اسم العميل *", self.name)
+        form.addRow("الهاتف", self.phone)
+        form.addRow("العنوان", self.address)
+        form.addRow("حد الائتمان", self.credit_limit)
+        if customer is None:
+            form.addRow("رصيد افتتاحي", self.opening)
+        self.form_host.addLayout(form)
+        self.name.setFocus()
+
+    def on_accept(self) -> None:
+        name = self.name.text().strip()
+        if not name:
+            warning(self, "العميل", "اسم العميل مطلوب")
+            return
+        try:
+            limit = _optional_money(self.credit_limit.text())
+        except Exception as exc:
+            warning(self, "العميل", str(exc))
+            return
+        actor = self.container.require_actor()
+        customer = self.customer
+        if customer is None:
+            ok = attempt(
+                self,
+                lambda: self.container.customers.create_customer(
+                    actor,
+                    name=name,
+                    phone=self.phone.text(),
+                    address=self.address.text(),
+                    credit_limit=limit,
+                    opening_balance=self.opening.money(),
+                ),
+            )
+        else:
+            ok = attempt(
+                self,
+                lambda: self.container.customers.update_customer(
+                    actor,
+                    customer.id,
+                    name=name,
+                    phone=self.phone.text(),
+                    address=self.address.text(),
+                    credit_limit=limit,
+                    is_active=customer.is_active,
+                ),
+            )
+        if ok:
+            self.accept()
+
+
+class CustomerStatementDialog(FormDialog):
+    def __init__(
+        self,
+        container: AppContainer,
+        customer: CustomerRow,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(f"كشف حساب — {customer.name_ar}", parent)
+        self.resize(860, 560)
+        summary = QLabel(
+            f"الرصيد الحالي: {money_text(customer.balance)} | حد الائتمان: "
+            f"{money_text(customer.credit_limit) if customer.credit_limit else 'غير محدد'}"
+        )
+        summary.setObjectName("StatValue")
+        self.form_host.addWidget(summary)
+
+        self.form_host.addWidget(QLabel("حركات الحساب"))
+        self.ledger = QTableWidget()
+        configure_table(
+            self.ledger,
+            ["التاريخ", "النوع", "البيان", "مدين", "دائن", "الرصيد"],
+            stretch=(2,),
+        )
+        self.form_host.addWidget(self.ledger, 1)
+        ok, rows = attempt_value(
+            self,
+            lambda: container.customers.statement(customer.id, actor=container.require_actor()),
+        )
+        if ok and rows:
+            fill_table(self.ledger, _ledger_rows(rows))
+
+        self.form_host.addWidget(QLabel("فواتير آجلة غير مسددة"))
+        self.sales = QTableWidget()
+        configure_table(
+            self.sales,
+            ["الفاتورة", "التاريخ", "الإجمالي", "المدفوع", "المتبقي", "الحالة"],
+        )
+        self.form_host.addWidget(self.sales, 1)
+        ok, sales = attempt_value(
+            self,
+            lambda: container.customers.open_credit_sales(
+                customer.id, actor=container.require_actor()
+            ),
+        )
+        if ok and sales:
+            fill_table(
+                self.sales,
+                [
+                    [
+                        sale.doc_no,
+                        sale.business_date,
+                        money_text(sale.total),
+                        money_text(sale.paid_total),
+                        money_text(sale.due_total),
+                        sale.payment_status,
+                    ]
+                    for sale in sales
+                ],
+            )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("إغلاق")
+
+
+def _ledger_rows(rows: list[LedgerRow]) -> list[list[str]]:
+    return [
+        [
+            row.business_date,
+            ledger_entry_text(row.entry_type),
+            row.description,
+            money_text(row.debit),
+            money_text(row.credit),
+            money_text(row.balance),
+        ]
+        for row in rows
+    ]
+
+
+class CollectDialog(FormDialog):
+    def __init__(
+        self,
+        container: AppContainer,
+        customer: CustomerRow,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("تحصيل دفعة", parent)
+        self.container = container
+        self.customer = customer
+        form = QFormLayout()
+        form.addRow("العميل", QLabel(customer.name_ar))
+        form.addRow("المديونية الحالية", QLabel(money_text(customer.balance)))
+        self.amount = MoneyEdit()
+        form.addRow("مبلغ التحصيل", self.amount)
+        self.method = QComboBox()
+        self.method.addItem("نقدي", "cash")
+        self.method.addItem("بطاقة", "card")
+        self.method.addItem("تحويل بنكي", "transfer")
+        form.addRow("الطريقة", self.method)
+        self.notes = QLineEdit()
+        form.addRow("ملاحظات", self.notes)
+        self.form_host.addLayout(form)
+        self.amount.setFocus()
+
+    def on_accept(self) -> None:
+        ok = attempt(
+            self,
+            lambda: self.container.customers.collect_payment(
+                self.container.require_actor(),
+                customer_id=self.customer.id,
+                amount=self.amount.money(),
+                method=str(self.method.currentData()),
+                notes=self.notes.text(),
+            ),
+        )
+        if ok:
+            self.accept()
+
+
+class WriteOffDialog(FormDialog):
+    def __init__(
+        self,
+        container: AppContainer,
+        customer: CustomerRow,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("إعدام مديونية", parent)
+        self.container = container
+        self.customer = customer
+        form = QFormLayout()
+        form.addRow("العميل", QLabel(customer.name_ar))
+        form.addRow("المديونية", QLabel(money_text(customer.balance)))
+        self.amount = MoneyEdit()
+        form.addRow("المبلغ المراد إعدامه", self.amount)
+        self.approver = QLineEdit()
+        form.addRow("اسم المعتمد", self.approver)
+        self.reason = QLineEdit()
+        form.addRow("سبب الإعدام", self.reason)
+        self.form_host.addLayout(form)
+
+    def on_accept(self) -> None:
+        ok = attempt(
+            self,
+            lambda: self.container.customers.write_off_debt(
+                self.container.require_actor(),
+                customer_id=self.customer.id,
+                amount=self.amount.money(),
+                reason=self.reason.text(),
+                approver=self.approver.text(),
+            ),
+        )
+        if ok:
+            self.accept()
+
+
+class AgingDialog(FormDialog):
+    def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
+        super().__init__("أعمار المديونيات", parent)
+        self.resize(760, 460)
+        table = QTableWidget()
+        configure_table(
+            table,
+            ["العميل", "الرصيد", "حتى 30", "31-60", "61-90", "91-180", "أكثر من 180"],
+            stretch=(0,),
+        )
+        ok, buckets = attempt_value(
+            self,
+            lambda: container.customers.aging(actor=container.require_actor()),
+        )
+        if ok and buckets:
+            fill_table(
+                table,
+                [
+                    [
+                        bucket.customer_name,
+                        money_text(bucket.balance),
+                        money_text(bucket.current),
+                        money_text(bucket.days_31_60),
+                        money_text(bucket.days_61_90),
+                        money_text(bucket.days_91_180),
+                        money_text(bucket.days_over_180),
+                    ]
+                    for bucket in buckets
+                ],
+            )
+        self.form_host.addWidget(table)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("إغلاق")
+
+
+class CustomersPage(BasePage):
+    def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
+        super().__init__(container, parent)
+        self._rows: list[CustomerRow] = []
+        header = PageHeader("العملاء", "الحسابات والمديونيات والتحصيل والبيع الآجل")
+        self.add_button = primary_button("عميل جديد")
+        self.add_button.clicked.connect(self._add)
+        self.edit_button = ghost_button("تعديل")
+        self.edit_button.clicked.connect(self._edit)
+        self.statement_button = ghost_button("كشف حساب")
+        self.statement_button.clicked.connect(self._statement)
+        self.collect_button = primary_button("تحصيل")
+        self.collect_button.clicked.connect(self._collect)
+        self.aging_button = ghost_button("أعمار الديون")
+        self.aging_button.clicked.connect(self._aging)
+        self.writeoff_button = danger_button("إعدام مديونية")
+        self.writeoff_button.clicked.connect(self._writeoff)
+        for button in (
+            self.add_button,
+            self.edit_button,
+            self.statement_button,
+            self.collect_button,
+            self.aging_button,
+            self.writeoff_button,
+        ):
+            header.add_action(button)
+        self.root.addWidget(header)
+
+        toolbar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setProperty("scanner_passthrough", True)
+        self.search.setPlaceholderText("ابحث بالاسم أو الهاتف أو الكود")
+        self.search.returnPressed.connect(self.refresh)
+        search_button = primary_button("بحث")
+        search_button.clicked.connect(self.refresh)
+        toolbar.addWidget(self.search, 1)
+        toolbar.addWidget(search_button)
+        self.root.addLayout(toolbar)
+
+        card = Card()
+        card.body.addWidget(SectionTitle("قائمة العملاء"))
+        self.table = QTableWidget()
+        configure_table(
+            self.table,
+            ["الكود", "العميل", "الهاتف", "الرصيد المستحق", "حد الائتمان", "الحالة"],
+            stretch=(1,),
+        )
+        self.table.doubleClicked.connect(lambda _index: self._statement())
+        card.body.addWidget(self.table)
+        self.root.addWidget(card, 1)
+
+        self.add_button.setVisible(self.actor.can(CUSTOMERS_EDIT))
+        self.edit_button.setVisible(self.actor.can(CUSTOMERS_EDIT))
+        self.collect_button.setVisible(self.actor.can(CREDIT_COLLECT))
+        self.writeoff_button.setVisible(self.actor.can(CREDIT_WRITEOFF))
+
+    def refresh(self) -> None:
+        ok, customers = attempt_value(
+            self,
+            lambda: self.container.customers.list_customers(
+                actor=self.actor, text=self.search.text()
+            ),
+        )
+        if not ok or customers is None:
+            return
+        self._rows = list(customers)
+        fill_table(
+            self.table,
+            [
+                [
+                    customer.code,
+                    customer.name_ar,
+                    customer.phone,
+                    money_text(customer.balance),
+                    money_text(customer.credit_limit) if customer.credit_limit else "غير محدد",
+                    "نشط" if customer.is_active else "موقوف",
+                ]
+                for customer in customers
+            ],
+            row_ids=[customer.id for customer in customers],
+        )
+
+    def _selected(self) -> CustomerRow | None:
+        customer_id = selected_id(self.table)
+        if customer_id is None:
+            warning(self, "العملاء", "اختر عميلًا من القائمة")
+            return None
+        return next((item for item in self._rows if item.id == customer_id), None)
+
+    def _add(self) -> None:
+        if CustomerDialog(self.container, self).exec():
+            self.refresh()
+
+    def _edit(self) -> None:
+        customer = self._selected()
+        if customer is not None and CustomerDialog(self.container, self, customer).exec():
+            self.refresh()
+
+    def _statement(self) -> None:
+        customer = self._selected()
+        if customer is not None:
+            CustomerStatementDialog(self.container, customer, self).exec()
+
+    def _collect(self) -> None:
+        customer = self._selected()
+        if customer is None:
+            return
+        if customer.balance <= Money.zero():
+            warning(self, "تحصيل", "لا توجد مديونية على هذا العميل")
+            return
+        if CollectDialog(self.container, customer, self).exec():
+            self.refresh()
+
+    def _aging(self) -> None:
+        AgingDialog(self.container, self).exec()
+
+    def focus_on(self, payload: object) -> None:
+        if payload == "aging":
+            self._aging()
+        elif isinstance(payload, dict):
+            text = payload.get("text")
+            if isinstance(text, str) and text:
+                self.search.setText(text)
+                self.refresh()
+
+    def _writeoff(self) -> None:
+        customer = self._selected()
+        if customer is None:
+            return
+        if customer.balance <= Money.zero():
+            warning(self, "إعدام مديونية", "لا توجد مديونية على هذا العميل")
+            return
+        if WriteOffDialog(self.container, customer, self).exec():
+            self.refresh()
+
+
+__all__ = ["CustomersPage"]

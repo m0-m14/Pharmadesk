@@ -1,0 +1,163 @@
+"""Pure display formatting shared by the UI and the print layer.
+
+These helpers contain no Qt, database or application-service imports so the
+receipt document builder can share one formatting convention with the screens
+without depending on the UI layer.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from pharmadesk.domain.money import Money
+from pharmadesk.domain.quantity import Quantity
+
+
+def money_text(value: Money) -> str:
+    return f"{value.amount:,.2f}"
+
+
+def unit_money_text(value: Money) -> str:
+    """Format unit prices and unit costs with 4 decimal places (OD-27)."""
+    return f"{value.amount:,.4f}"
+
+
+def qty_text(value: Quantity) -> str:
+    text = f"{value.amount:.3f}"
+    trimmed = text.rstrip("0").rstrip(".")
+    return trimmed or "0"
+
+
+def percent_text(value: Decimal) -> str:
+    return f"{value:.2f}%"
+
+
+def direction_text(direction: str) -> str:
+    return "إيداع" if direction == "in" else "سحب"
+
+
+def receipt_method_text(method: str) -> str:
+    return {
+        "cash": "نقدي",
+        "card": "بطاقة",
+        "wallet": "محفظة إلكترونية",
+        "instapay": "إنستاباي",
+        "transfer": "تحويل بنكي",
+    }.get(method, method)
+
+
+def receipt_source_text(source: str) -> str:
+    return {
+        "sale": "بيع نقدي",
+        "credit_down_payment": "دفعة مقدمة من بيع آجل",
+        "collection": "تحصيل مديونية",
+    }.get(source, source)
+
+
+def cash_category_text(category: str) -> str:
+    return {
+        "sale": "مبيعات نقدية",
+        "sale_down_payment": "دفعات مقدمة لبيع آجل",
+        "customer_collection": "تحصيل مديونيات",
+        "sale_return": "مرتجع نقدي",
+        "sale_return_reversal": "عكس مرتجع نقدي",
+        "sale_void": "إلغاء فاتورة نقدية",
+        "supplier_payment": "سداد مورد",
+        "supplier_payment_reversal": "عكس سداد مورد",
+        "supplier_credit_refund": "استرداد رصيد دائن",
+        "expense": "مصروفات",
+        "adjustment": "تسوية نقدية",
+    }.get(category, category)
+
+
+def payment_text(payment_type: str) -> str:
+    return {"cash": "نقدي", "credit": "آجل"}.get(payment_type, payment_type)
+
+
+def refund_mode_text(mode: str) -> str:
+    return {
+        "cash": "استرداد نقدي",
+        "credit_note": "إشعار دائن",
+        "original": "إرجاع بنفس وسيلة الدفع الأصلية",
+    }.get(mode, mode)
+
+
+def ledger_entry_text(entry_type: str) -> str:
+    return {
+        "opening": "رصيد افتتاحي",
+        "sale": "فاتورة بيع",
+        "return": "مرتجع بيع",
+        "return_reversal": "عكس مرتجع بيع",
+        "void": "إلغاء فاتورة",
+        "payment": "تحصيل دفعة",
+        "writeoff": "إعدام مديونية",
+        "purchase": "فاتورة شراء",
+        "payment_reversal": "عكس سداد",
+        "credit_refund": "استرداد رصيد دائن",
+        "adjustment": "تسوية",
+    }.get(entry_type, entry_type)
+
+
+def priority_text(priority: str) -> str:
+    return {
+        "out": "نافد",
+        "low": "تحت الحد",
+        "review": "يحتاج مراجعة",
+    }.get(priority, priority)
+
+
+def cost_source_text(source: str) -> str:
+    return {
+        "last_purchase": "آخر سعر شراء",
+        "wac": "متوسط التكلفة",
+        "none": "لا يوجد سعر مسجل",
+        "": "غير معروض",
+    }.get(source, source)
+
+
+def status_text(status: str) -> str:
+    return {
+        "posted": "مرحّلة",
+        "draft": "مسودة",
+        "void": "ملغاة",
+        "returned": "مرتجعة",
+        "reversed": "معكوس",
+        "voided": "ملغى",
+        "active": "نشط",
+        "expired": "منتهية",
+        "writeoff": "معدومة",
+        "quarantined": "محجورة",
+        "depleted": "مستنفدة",
+        "shortage": "عجز",
+        "open": "مفتوحة",
+        "closed": "مغلقة",
+        "paid": "مدفوعة",
+        "partial": "جزئية",
+        "unpaid": "غير مدفوعة",
+        "valid": "صالح",
+        "error": "خطأ",
+        "duplicate": "مكرر",
+        "staged": "معاينة",
+        "committed": "معتمد",
+        "created": "أُنشئ",
+        "updated": "حُدّث",
+        "skipped": "تم تجاهله",
+    }.get(status, status)
+
+
+__all__ = [
+    "cash_category_text",
+    "cost_source_text",
+    "direction_text",
+    "ledger_entry_text",
+    "money_text",
+    "payment_text",
+    "percent_text",
+    "priority_text",
+    "qty_text",
+    "receipt_method_text",
+    "receipt_source_text",
+    "refund_mode_text",
+    "status_text",
+    "unit_money_text",
+]

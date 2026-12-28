@@ -1,0 +1,88 @@
+{
+  "generated_for": "PharmaDesk demo scenario",
+  "demo_database": "D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db",
+  "development_database": "D:\\سيستم الصيدليه\\.devdata\\data\\pharmadesk.db",
+  "demo_sha256_start": "4F53E19DFCB4095DCAF8BCD277A44CE283832362889EC236E4DEFF63DB8C94CE",
+  "demo_sha256_end": "1D2270ADA6DE88BB189AE74102A9BCC691E4486C65DA12BF316EC94C96C577F4",
+  "development_sha256_start": "6B7BF444CC8982FE918483A12022933F0BE30ECD1CEAFD4972606DA03E95773A",
+  "development_sha256_end": "6B7BF444CC8982FE918483A12022933F0BE30ECD1CEAFD4972606DA03E95773A",
+  "development_mtime_start": 1794748392.898383,
+  "development_mtime_end": 1794748392.898383,
+  "development_unchanged": true,
+  "counts": {
+    "products": 12,
+    "suppliers": 2,
+    "customers": 3,
+    "batches": 16,
+    "sales": 2,
+    "purchase_invoices": 5
+  },
+  "scenarios": [
+    {
+      "step": 1,
+      "name": "تسجيل الدخول عبر نافذة الدخول",
+      "status": "PASS",
+      "detail": "user=demo_admin role=ADMIN permissions=44 must_change=False"
+    },
+    {
+      "step": 2,
+      "name": "لوحة التحكم وفتح كل صفحات الواجهة",
+      "status": "PASS",
+      "detail": "products=12 low_stock=0 expiring=1 page_count=17"
+    },
+    {
+      "step": 3,
+      "name": "تسجيل فاتورة شراء وسداد جزئي",
+      "status": "PASS",
+      "detail": "invoice=5 payment=1 balance=10300.0000"
+    },
+    {
+      "step": 4,
+      "name": "بيع نقدي",
+      "status": "PASS",
+      "detail": "sale=1 doc=SAL-2026-000001 total=50.0000 change=50.0000"
+    },
+    {
+      "step": 5,
+      "name": "بيع آجل وتحصيل جزئي",
+      "status": "PASS",
+      "detail": "sale=2 due=165.0000 collection=1 customer_balance=100.0000"
+    },
+    {
+      "step": 6,
+      "name": "مرتجع عميل",
+      "status": "PASS",
+      "detail": "return=1 sale=1 qty=1 disposition=restock"
+    },
+    {
+      "step": 7,
+      "name": "المخزون والتشغيلات والصلاحية وFEFO",
+      "status": "PASS",
+      "detail": "batches=16 stock_rows=12 expiry_rows=1 fefo_first=B-2614@2026-12-20"
+    },
+    {
+      "step": 8,
+      "name": "إغلاق الوردية",
+      "status": "PASS",
+      "detail": "shift=1 sales=215.0000 credit=165.0000 expenses=0.0000 expected=290.0000 variance=0.0000"
+    },
+    {
+      "step": 9,
+      "name": "التقارير المالية",
+      "status": "PASS",
+      "detail": "gross=215.0000 returns_cash=25.0000 net_after_returns=190.0000 cogs=120.8300 profit=69.1700 expenses=0.0000 report_days=1 expense_rows=0"
+    },
+    {
+      "step": 10,
+      "name": "نسخة احتياطية واستعادة داخل Demo",
+      "status": "PASS",
+      "detail": "backup=pharmadesk-20261116-202752-2c4204.pdbk.zip verified=True invoices 5->6->5 integrity=ok audit=ok"
+    },
+    {
+      "step": 11,
+      "name": "إعادة التشغيل بعد الاستعادة (تحقق إضافي)",
+      "status": "PASS",
+      "detail": "login=ok sales=2 batches=16 db=D:\\سيستم الصيدليه\\demo\\.devdata\\data\\pharmadesk.db"
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+"""Static contract tests for the Windows packaging inputs.
+
+These do not run an installer.  They protect the data-safety decisions that a
+future rebuild could accidentally break (data deletion, console window,
+missing templates, wrong install scope).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGING = ROOT / "packaging"
+
+
+def _iss() -> str:
+    return (PACKAGING / "pharmadesk.iss").read_text(encoding="utf-8")
+
+
+def _spec(name: str) -> str:
+    return (PACKAGING / name).read_text(encoding="utf-8")
+
+
+def test_installer_uses_programdata_only_for_data() -> None:
+    text = _iss()
+    assert "{commonappdata}\\PharmaDesk" in text
+    assert "{#BuildDir}\\*" in text and 'DestDir: "{app}"' in text
+    assert "DefaultDirName={pf}\\PharmaDesk" in text
+
+
+def test_installer_never_deletes_customer_data() -> None:
+    text = _iss().upper()
+    assert "[UNINSTALLDELETE]" not in text
+    assert "DELETETREE" not in text
+    assert "DELETEFILE" not in text
+    assert "REMOVEDIR" not in text
+
+
+def test_installer_metadata_and_scope() -> None:
+    text = _iss()
+    assert '#define AppVersion "0.1.0"' in text
+    assert "PrivilegesRequired=admin" in text
+    assert "PrivilegesRequired=lowest" not in text
+    assert "PrivilegesRequiredOverridesAllowed" not in text
+    assert "AppId={{B8E1D6C2-9F4A-4C1D-8A6E-3D5B7C9E1F42}" in text
+    assert "UninstallDisplayIcon={app}\\{#AppExeName}" in text
+    assert "UninstallDisplayName=" in text
+    assert 'Name: "arabic"; MessagesFile: "compiler:Languages\\Arabic.isl"' in text
+    assert "{commonprograms}" in text
+    assert "{commondesktop}" in text
+    assert "{autoprograms}" not in text
+    assert "{localappdata}" not in text
+
+
+def test_no_elevated_post_install_launch() -> None:
+    text = _iss().upper()
+    assert "[RUN]" not in text
+    assert "POSTINSTALL" not in text
+
+
+def test_gui_spec_is_windowed_and_includes_receipt_templates() -> None:
+    text = _spec("pharmadesk.spec")
+    assert "console=False" in text
+    assert 'name="PharmaDesk"' in text
+    assert "pharmadesk/printing/templates" in text
+    assert "version=str(VERSION_FILE)" in text
+    assert "PySide6.QtWebEngineWidgets" in text
+    assert "PySide6.QtPdf" in text
+
+
+def test_acceptance_probe_is_not_the_installed_executable() -> None:
+    text = _spec("acceptance.spec")
+    assert "console=True" in text
+    assert 'name="PharmaDeskAcceptance"' in text
+    assert "PharmaDesk.exe" not in text
+    entry = _spec("acceptance_entry.py")
+    assert "never installed or shipped" in entry
+
+
+def test_build_dependencies_are_pinned() -> None:
+    pinned = (PACKAGING / "requirements-build.txt").read_text(encoding="utf-8")
+    assert "pyinstaller==6.22.3" in pinned
+    assert "pyinstaller-hooks-contrib==2026.10" in pinned
+
+
+def test_publisher_trade_name_and_stable_identity() -> None:
+    iss = _iss()
+    assert '#define AppPublisher "MS PharmaDesk"' in iss
+    assert "VersionInfoCompany=MS PharmaDesk" in iss
+    assert "VersionInfoProductName=MS PharmaDesk" in iss
+    # Identity and paths approved to remain untouched.
+    assert "AppId={{B8E1D6C2-9F4A-4C1D-8A6E-3D5B7C9E1F42}" in iss
+    assert "AppMutex=Local\\PharmaDeskLauncher" in iss
+    assert '#define AppName "PharmaDesk"' in iss
+    assert '#define AppExeName "PharmaDesk.exe"' in iss
+    assert "DefaultDirName={pf}\\PharmaDesk" in iss
+    assert "OutputBaseFilename=PharmaDesk-Setup-{#AppVersion}" in iss
+    assert "VersionInfoDescription=PharmaDesk - Arabic pharmacy management" in iss
+
+    version_info = _spec("file_version_info.txt")
+    assert "StringStruct('CompanyName', 'MS PharmaDesk')" in version_info
+    assert "StringStruct('ProductName', 'MS PharmaDesk')" in version_info
+    assert "StringStruct('LegalCopyright', 'PharmaDesk')" in version_info
+    assert "StringStruct('OriginalFilename', 'PharmaDesk.exe')" in version_info
+    assert (
+        "StringStruct('FileDescription', 'PharmaDesk - Arabic pharmacy management')" in version_info
+    )
+
+
+def test_unsigned_build_is_documented() -> None:
+    build = _spec("build.ps1")
+    assert '"signed": False' in build
+    assert '"signature": "none"' in build
+    assert "UNSIGNED build" in build
+    assert "SignTool" not in build
+
+    readme = (PACKAGING / "README-INSTALL.md").read_text(encoding="utf-8")
+    assert "غير موقّعين رقميًا" in readme
+    assert "لا تُخفى هذه التحذيرات" in readme
+    assert "MS PharmaDesk" in readme
+
+
+def test_installer_creates_dedicated_pharmadesk_users_group() -> None:
+    iss = _iss()
+    assert "PharmaDeskUsers" in iss
+    assert "localgroup PharmaDeskUsers /add" in iss

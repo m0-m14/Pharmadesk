@@ -1,0 +1,253 @@
+name: Catalog auto update
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: catalog-auto-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  update-catalog:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch multi-source datasets, smart-merge and enforce Quality Gate
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -s owner-tools/sources.json
+          test -s dist/catalog/manifest.json
+          python owner-tools/fetch_and_merge.py \
+            --sources owner-tools/sources.json \
+            --manifest dist/catalog/manifest.json \
+            --output owner-tools/catalog_eg_v1.csv
+          test -s owner-tools/catalog_eg_v1.csv
+          echo "Generated owner-tools/catalog_eg_v1.csv ($(wc -c < owner-tools/catalog_eg_v1.csv) bytes)"
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare key, align manifest URLs and build signed delta
+        id: build
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          CATALOG_PRIVATE_KEY_HEX: ${{ secrets.CATALOG_ED25519_PRIVATE_KEY }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          CATALOG_KEY_ID: catalog-2026
+        run: |
+          set -euo pipefail
+          KEY_FILE="$RUNNER_TEMP/catalog_ed25519_private.key"
+          cleanup() { rm -f "$KEY_FILE"; }
+          trap cleanup EXIT
+          umask 077
+
+          python - "$KEY_FILE" <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          target = Path(sys.argv[1])
+          raw = os.environ.get("CATALOG_PRIVATE_KEY_HEX", "").strip()
+          if not raw:
+              raise SystemExit("Secret CATALOG_ED25519_PRIVATE_KEY is not configured")
+          if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+              raise SystemExit(
+                  "Secret CATALOG_ED25519_PRIVATE_KEY must be exactly 64 hex characters"
+              )
+          fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          try:
+              os.write(fd, raw.lower().encode("ascii"))
+          finally:
+              os.close(fd)
+          PY
+          unset CATALOG_PRIVATE_KEY_HEX
+
+          python - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          from pathlib import Path
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          base = os.environ.get("PAGES_BASE_URL", "").strip().rstrip("/")
+          if not base:
+              origin = os.environ.get("PAGES_ORIGIN", "").strip().rstrip("/")
+              base_path = os.environ.get("PAGES_BASE_PATH", "").strip()
+              if origin:
+                  if base_path and not base_path.startswith("/"):
+                      base_path = "/" + base_path
+                  base = origin + base_path.rstrip("/")
+          if not base and "/" in repo:
+              owner, name = repo.split("/", 1)
+              suffix = "" if name.lower() == f"{owner.lower()}.github.io" else f"/{name}"
+              base = f"https://{owner.lower()}.github.io{suffix}"
+          if not base:
+              raise SystemExit("Unable to determine the GitHub Pages base URL")
+          parsed = urllib.parse.urlsplit(base)
+          if parsed.scheme != "https" or not parsed.netloc:
+              raise SystemExit(f"Unsupported GitHub Pages base URL: {base}")
+          url_prefix = parsed.path.rstrip("/") + "/v1/catalog/packages/"
+
+          manifest_path = Path("dist/catalog/manifest.json")
+          if not manifest_path.is_file():
+              raise SystemExit(
+                  "dist/catalog/manifest.json is missing; a base catalogue package is required"
+              )
+          document = json.loads(manifest_path.read_text(encoding="utf-8"))
+          packages = document.get("packages") or []
+          if not packages:
+              raise SystemExit("dist/catalog/manifest.json has no package entries")
+
+          marker = "/v1/catalog/packages/"
+          prefix_changed = False
+          for entry in packages:
+              url = str(entry.get("url", ""))
+              path = urllib.parse.urlsplit(url).path
+              index = path.find(marker)
+              filename = path[index + len(marker):] if index >= 0 else path.rsplit("/", 1)[-1]
+              if not filename:
+                  raise SystemExit(f"Package URL has no filename: {url}")
+              new_url = url_prefix + filename
+              if entry.get("url") != new_url:
+                  entry["url"] = new_url
+                  prefix_changed = True
+
+          ordered = sorted(packages, key=lambda item: int(item["sequence"]))
+          latest = ordered[-1]
+          if int(document.get("latest_sequence", 0)) != int(latest["sequence"]):
+              raise SystemExit(
+                  "Manifest latest_sequence does not match its newest package sequence"
+              )
+          latest_path = urllib.parse.urlsplit(str(latest["url"])).path
+          latest_name = urllib.parse.unquote(latest_path.rsplit("/", 1)[-1])
+          base_package = Path("dist/catalog/packages") / latest_name
+          if not base_package.is_file():
+              raise SystemExit(f"Latest base package is missing: {base_package}")
+
+          if prefix_changed:
+              manifest_path.write_text(
+                  json.dumps(document, ensure_ascii=False, indent=2) + "\n",
+                  encoding="utf-8",
+              )
+
+          next_sequence = int(latest["sequence"]) + 1
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          (runner_temp / "catalog_base.txt").write_text(str(base_package), encoding="utf-8")
+          (runner_temp / "catalog_prefix.txt").write_text(url_prefix, encoding="utf-8")
+          (runner_temp / "catalog_next_sequence.txt").write_text(
+              str(next_sequence), encoding="utf-8"
+          )
+          (runner_temp / "catalog_prefix_changed.txt").write_text(
+              "true" if prefix_changed else "false", encoding="utf-8"
+          )
+          print(f"Pages base URL: {base}")
+          print(f"Package URL prefix: {url_prefix}")
+          print(f"Latest base package: {base_package} (sequence {latest['sequence']})")
+          print(f"Manifest prefix updated: {prefix_changed}")
+          PY
+
+          BASE="$(cat "$RUNNER_TEMP/catalog_base.txt")"
+          PREFIX="$(cat "$RUNNER_TEMP/catalog_prefix.txt")"
+          NEXT_SEQUENCE="$(cat "$RUNNER_TEMP/catalog_next_sequence.txt")"
+          PREFIX_CHANGED="$(cat "$RUNNER_TEMP/catalog_prefix_changed.txt")"
+          OUTPUT="$(printf 'dist/catalog/packages/catalog-%04d.pdcat' "$NEXT_SEQUENCE")"
+          BUILD_LOG="$RUNNER_TEMP/catalog_build.log"
+
+          python owner-tools/catalog_builder/cli.py build \
+            --input owner-tools/catalog_eg_v1.csv \
+            --kind delta \
+            --base "$BASE" \
+            --output "$OUTPUT" \
+            --manifest dist/catalog/manifest.json \
+            --key-file "$KEY_FILE" \
+            --key-id "$CATALOG_KEY_ID" \
+            --sequence "$NEXT_SEQUENCE" \
+            --url-prefix "$PREFIX" \
+            > "$BUILD_LOG" 2>&1 || { cat "$BUILD_LOG"; exit 1; }
+          cat "$BUILD_LOG"
+
+          if grep -q "No changes detected" "$BUILD_LOG"; then
+            BUILD_CHANGED=false
+          else
+            BUILD_CHANGED=true
+          fi
+          if [ "$BUILD_CHANGED" = true ] || [ "$PREFIX_CHANGED" = true ]; then
+            CHANGED=true
+          else
+            CHANGED=false
+          fi
+
+          {
+            echo "changed=$CHANGED"
+            echo "build_changed=$BUILD_CHANGED"
+            echo "prefix=$PREFIX"
+            echo "sequence=$NEXT_SEQUENCE"
+            echo "output=$OUTPUT"
+          } >> "$GITHUB_OUTPUT"
+          echo "Catalogue changed: $CHANGED (new package: $BUILD_CHANGED, URL prefix: $PREFIX_CHANGED)"
+
+      - name: Prepare GitHub Pages site
+        if: steps.build.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/pages-site"
+          rm -rf "$SITE"
+          mkdir -p "$SITE/v1/catalog/packages"
+          cp dist/catalog/manifest.json "$SITE/v1/catalog/manifest"
+          cp dist/catalog/packages/*.pdcat "$SITE/v1/catalog/packages/"
+          touch "$SITE/.nojekyll"
+          echo "Prepared Pages site:"
+          find "$SITE" -maxdepth 4 -type f -printf '%P %s bytes\n' | sort
+
+      - name: Upload GitHub Pages artifact
+        if: steps.build.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages-site
+
+      - name: Commit updated catalogue manifest and package
+        if: steps.build.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/catalog/manifest.json dist/catalog/packages
+          if git diff --cached --quiet; then
+            echo "No repository changes to commit."
+          else
+            git commit -m "chore(catalog): publish catalogue update [skip ci]"
+            git push
+          fi
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.build.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/deploy-pages@v4

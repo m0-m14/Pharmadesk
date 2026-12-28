@@ -1,0 +1,4 @@
+﻿global_code,name_ar,name_en,trade_status,manufacturer,form,strength,ingredients,unit_code,unit_name_ar,factor_to_base,is_base,retail_price,barcode
+PC-0001,باراسيتامول 500 مجم,Paracetamol 500 mg,active,الشركة المتحدة للأدوية,أقراص,500 mg,باراسيتامول 500 mg,BOX,علبة,1,true,25.00,6280000000017
+PC-0001,باراسيتامول 500 مجم,Paracetamol 500 mg,active,الشركة المتحدة للأدوية,أقراص,500 mg,باراسيتامول 500 mg,STRIP,شريط,10,false,5.00,6280000000024
+PC-0002,أموكسيسيلين 500 مجم,Amoxicillin 500 mg,active,شركة النيل للأدوية,كبسولات,500 mg,أموكسيسيلين 500 مجم,BOX,علبة,1,true,45.50,6280000000031

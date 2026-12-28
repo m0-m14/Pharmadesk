@@ -1,0 +1,37 @@
+# Environments and tooling
+.venv/
+.tmp/
+.cache/
+.build/
+.devdata/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Databases and secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+# Owner tools: builder scripts are tracked; private keys and raw/dataset inputs stay local
+owner-tools/private-keys/
+*.key
+.devdata/
+demo/.devdata/
+owner-tools/eg_drugs.csv
+owner-tools/catalog_eg_v1.csv
+
+# Build output: only the signed catalogue packages and manifest are published
+dist/*
+!dist/catalog/
+build/
+*.spec
+installer/

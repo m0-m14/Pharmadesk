@@ -1,0 +1,132 @@
+"""Desktop entry point: initialize the application, log in and open the UI."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+from pharmadesk.bootstrap import single_instance
+from pharmadesk.bootstrap.container import AppContainer
+from pharmadesk.bootstrap.runtime import configure_webengine_cache
+from pharmadesk.bootstrap.startup import initialize_application
+from pharmadesk.infrastructure.persistence.session import APP_VERSION
+from pharmadesk.ui.login import LoginDialog
+from pharmadesk.ui.main_window import MainWindow
+from pharmadesk.ui.theme import apply_theme
+
+_DUPLICATE_INSTANCE_MESSAGE = "PharmaDesk يعمل بالفعل.\nأغلق النسخة المفتوحة أولًا، ثم أعد المحاولة."
+
+
+class ApplicationRunner:
+    """Owns the container plus the login/main-window lifecycle."""
+
+    def __init__(self, app: QApplication, container: AppContainer) -> None:
+        self.app = app
+        self.container = container
+        self.window: MainWindow | None = None
+
+    def start(self) -> int:
+        self.app.setQuitOnLastWindowClosed(False)
+        if not self.show_login():
+            # The dialog had its own event loop.  Starting ``app.exec()`` after
+            # the user cancelled it would leave a windowless process running.
+            return 0
+        return self.app.exec()
+
+    def show_login(self) -> bool:
+        dialog = LoginDialog(self.container)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.window = MainWindow(self.container)
+        self.window.logout_requested.connect(self.logout)
+        self.window.closed.connect(self.app.quit)
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+        return True
+
+    def logout(self) -> None:
+        window = self.window
+        self.window = None
+        if window is not None:
+            window.mark_logging_out()
+            window.close()
+            window.deleteLater()
+        self.container.logout()
+        QTimer.singleShot(0, self._show_login_after_logout)
+
+    def _show_login_after_logout(self) -> None:
+        if not self.show_login():
+            self.app.quit()
+
+
+def build_application(argv: list[str] | None = None) -> tuple[QApplication, AppContainer]:
+    app = QApplication(argv if argv is not None else sys.argv)
+    app.setApplicationName("MS PharmaDesk")
+    app.setOrganizationName("MS PharmaDesk")
+    apply_theme(app)
+    container = initialize_application()
+    configure_webengine_cache(container.paths)
+    return app, container
+
+
+def _report_duplicate_instance() -> None:
+    platform = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    if platform in {"offscreen", "minimal"}:
+        print(_DUPLICATE_INSTANCE_MESSAGE, file=sys.stderr)
+        return
+    try:
+        if QApplication.instance() is None:
+            QApplication(sys.argv)
+        QMessageBox.information(None, "PharmaDesk", _DUPLICATE_INSTANCE_MESSAGE)
+    except Exception:
+        print(_DUPLICATE_INSTANCE_MESSAGE, file=sys.stderr)
+
+
+def main() -> int:
+    if "--version" in sys.argv[1:]:
+        print(f"MS PharmaDesk {APP_VERSION}")
+        return 0
+    try:
+        guard = single_instance.acquire()
+    except single_instance.SingleInstanceError as exc:
+        print(f"تعذر بدء التشغيل: {exc}", file=sys.stderr)
+        return 1
+    if guard is None:
+        _report_duplicate_instance()
+        return 1
+    try:
+        try:
+            app, container = build_application()
+        except Exception as exc:
+            fallback = QApplication.instance() or QApplication(sys.argv)
+            detail = str(exc)
+            try:
+                from pharmadesk.bootstrap.runtime import resolve_startup_paths
+
+                detail += f"\n\nمجلد البيانات المتوقع: {resolve_startup_paths().root}"
+            except Exception:  # pragma: no cover - the primary error is already shown
+                pass
+            QMessageBox.critical(
+                None,
+                "تعذر بدء التشغيل",
+                "تعذر تجهيز مساحة عمل MS PharmaDesk.\n\n"
+                f"{detail}\n\n"
+                "تأكد من منح مستخدمي النظام صلاحية الكتابة على مجلد البيانات، "
+                "ثم أعد المحاولة.",
+            )
+            del fallback
+            return 1
+        try:
+            return ApplicationRunner(app, container).start()
+        finally:
+            container.close()
+    finally:
+        guard.release()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-paper="{{PAPER_KIND}}" data-mode="{{PAPER_MODE}}">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light">
+<title>{{TITLE}}</title>
+<style>
+{{STYLES}}
+</style>
+</head>
+<body>
+<main id="receipt" class="receipt">
+  <header class="pharmacy">
+    <h1 class="pharmacy-name">{{PHARMACY_NAME}}</h1>
+    <p class="pharmacy-line">{{PHARMACY_ADDRESS}}</p>
+    <p class="pharmacy-line">{{PHARMACY_PHONE}}</p>
+    <p class="pharmacy-line legal">{{LEGAL_LINE}}</p>
+  </header>
+  {{BANNERS}}
+  <section class="meta">
+    {{META_ROWS}}
+  </section>
+  <section class="items">
+    <table class="items-table {{DISCOUNT_CLASS}}">
+      <thead>
+        <tr>
+          <th class="col-item">الصنف</th>
+          <th class="col-discount">الخصم</th>
+          <th class="col-total">الإجمالي</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{ITEM_ROWS}}
+      </tbody>
+    </table>
+  </section>
+  <section class="totals">
+    {{TOTAL_ROWS}}
+  </section>
+  {{NOTES}}
+  <footer class="footer">{{FOOTER}}</footer>
+  <div class="end-rule"></div>
+</main>
+</body>
+</html>
