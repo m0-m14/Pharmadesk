@@ -67,6 +67,18 @@ class MigrationResult:
     applied_versions: tuple[int, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _AddColumn:
+    """Additive column change executed only when the column is absent."""
+
+    table: str
+    column: str
+    ddl: str
+
+
+_Statement = str | _AddColumn
+
+
 def read_schema_version(db: Database) -> int | None:
     """Return the stored schema version, or ``None`` for an uninitialised file."""
     with db.engine.connect() as connection:
@@ -128,7 +140,7 @@ def migrate_if_needed(
     if backup.schema_version != version:
         raise MigrationError("النسخة الاحتياطية لا تمثل إصدار المخطط المطلوب ترقيته")
 
-    steps: list[tuple[int, int, tuple[str, ...]]] = []
+    steps: list[tuple[int, int, tuple[_Statement, ...]]] = []
     current = version
     while current < CURRENT_SCHEMA_VERSION:
         statements = _STEPS.get(current)
@@ -161,11 +173,25 @@ def migrate_if_needed(
     )
 
 
+def _column_exists(connection: sqlite3.Connection, table: str, column: str) -> bool:
+    """Return whether ``table`` already has ``column`` using ``PRAGMA table_info``."""
+    rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(str(row[1]).casefold() == column.casefold() for row in rows)
+
+
+def _execute_statement(connection: sqlite3.Connection, statement: _Statement) -> None:
+    if isinstance(statement, _AddColumn):
+        if not _column_exists(connection, statement.table, statement.column):
+            connection.execute(statement.ddl)
+        return
+    connection.execute(statement)
+
+
 def _apply_chain(
     db: Database,
     *,
     from_version: int,
-    steps: list[tuple[int, int, tuple[str, ...]]],
+    steps: list[tuple[int, int, tuple[_Statement, ...]]],
     backup: BackupFile,
     fault_hook: FaultHook | None,
     integrity_probe: IntegrityProbe | None,
@@ -177,7 +203,7 @@ def _apply_chain(
         try:
             for source, target, statements in steps:
                 for statement in statements:
-                    connection.execute(statement)
+                    _execute_statement(connection, statement)
                 backfill = _BACKFILLS.get(target)
                 if backfill is not None:
                     backfill(connection)
@@ -604,15 +630,47 @@ _V11_DDL: tuple[str, ...] = (
 )
 
 
-_V12_DDL: tuple[str, ...] = (
-    "ALTER TABLE products ADD COLUMN tax_category VARCHAR(20) NOT NULL DEFAULT 'exempt'",
-    "ALTER TABLE sales ADD COLUMN taxable_total INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE sale_items ADD COLUMN tax_category VARCHAR(20) NOT NULL DEFAULT 'exempt'",
-    "ALTER TABLE sale_items ADD COLUMN tax_rate_bp INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE sale_returns ADD COLUMN tax_total INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE sale_return_items ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE payments ADD COLUMN sale_return_id INTEGER REFERENCES sale_returns (id)",
-    "CREATE INDEX ix_payments_sale_return_id ON payments (sale_return_id)",
+_V12_DDL: tuple[_Statement, ...] = (
+    _AddColumn(
+        "products",
+        "tax_category",
+        "ALTER TABLE products ADD COLUMN tax_category "
+        "VARCHAR(20) NOT NULL DEFAULT 'exempt'",
+    ),
+    _AddColumn(
+        "sales",
+        "taxable_total",
+        "ALTER TABLE sales ADD COLUMN taxable_total INTEGER NOT NULL DEFAULT 0",
+    ),
+    _AddColumn(
+        "sale_items",
+        "tax_category",
+        "ALTER TABLE sale_items ADD COLUMN tax_category "
+        "VARCHAR(20) NOT NULL DEFAULT 'exempt'",
+    ),
+    _AddColumn(
+        "sale_items",
+        "tax_rate_bp",
+        "ALTER TABLE sale_items ADD COLUMN tax_rate_bp INTEGER NOT NULL DEFAULT 0",
+    ),
+    _AddColumn(
+        "sale_returns",
+        "tax_total",
+        "ALTER TABLE sale_returns ADD COLUMN tax_total INTEGER NOT NULL DEFAULT 0",
+    ),
+    _AddColumn(
+        "sale_return_items",
+        "tax_amount",
+        "ALTER TABLE sale_return_items ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0",
+    ),
+    _AddColumn(
+        "payments",
+        "sale_return_id",
+        "ALTER TABLE payments ADD COLUMN sale_return_id INTEGER "
+        "REFERENCES sale_returns (id)",
+    ),
+    "CREATE INDEX IF NOT EXISTS ix_payments_sale_return_id "
+    "ON payments (sale_return_id)",
 )
 
 
@@ -761,7 +819,7 @@ def _backfill_supplier_credits(connection: sqlite3.Connection) -> None:
             returned_so_far += int(return_total)
 
 
-_STEPS: dict[int, tuple[str, ...]] = {
+_STEPS: dict[int, tuple[_Statement, ...]] = {
     1: _V2_DDL,
     2: _V3_DDL,
     3: _V4_DDL,

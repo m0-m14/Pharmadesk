@@ -28,6 +28,25 @@ V12_COLUMNS = {
     "payments": {"sale_return_id"},
 }
 
+V12_ADD_COLUMN_SQL = (
+    (
+        "ALTER TABLE products ADD COLUMN tax_category "
+        "VARCHAR(20) NOT NULL DEFAULT 'exempt'"
+    ),
+    "ALTER TABLE sales ADD COLUMN taxable_total INTEGER NOT NULL DEFAULT 0",
+    (
+        "ALTER TABLE sale_items ADD COLUMN tax_category "
+        "VARCHAR(20) NOT NULL DEFAULT 'exempt'"
+    ),
+    "ALTER TABLE sale_items ADD COLUMN tax_rate_bp INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE sale_returns ADD COLUMN tax_total INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE sale_return_items ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0",
+    (
+        "ALTER TABLE payments ADD COLUMN sale_return_id INTEGER "
+        "REFERENCES sale_returns (id)"
+    ),
+)
+
 
 def _database_path(workspace: WorkspacePaths) -> Path:
     return workspace.data / "pharmadesk.db"
@@ -264,3 +283,138 @@ def test_v11_to_v12_adds_tax_columns_and_backfills_taxable_total(
         connection.close()
     assert latest_audit == ("schema.migrate", "schema", "v11-v12")
     assert latest_backup == ("pre_migration", 11)
+
+
+def test_v11_to_v12_is_idempotent_when_v12_columns_and_index_already_exist(
+    container: object, admin: object, workspace: object
+) -> None:
+    assert isinstance(container, AppContainer)
+    assert isinstance(admin, Actor)
+    assert isinstance(workspace, WorkspacePaths)
+    seeded = _seed_v11_business_data(container, admin)
+    container.db.close()
+    path = _database_path(workspace)
+    _downgrade_to_v11(path)
+    assert read_schema_version(Database(path)) == 11
+
+    connection = sqlite3.connect(str(path))
+    try:
+        for statement in V12_ADD_COLUMN_SQL:
+            connection.execute(statement)
+        connection.execute(
+            "CREATE INDEX ix_payments_sale_return_id ON payments (sale_return_id)"
+        )
+        connection.execute(
+            "UPDATE products SET tax_category = 'inclusive' WHERE id = ?",
+            (seeded["product_id"],),
+        )
+        connection.execute(
+            "UPDATE sale_items SET tax_category = 'exclusive', tax_rate_bp = 1400"
+        )
+        connection.execute("UPDATE sale_returns SET tax_total = 500")
+        connection.execute("UPDATE sale_return_items SET tax_amount = 700")
+        connection.execute(
+            "UPDATE payments SET sale_return_id = ? WHERE id = (SELECT MIN(id) FROM payments)",
+            (seeded["return_id"],),
+        )
+        connection.execute("UPDATE sales SET taxable_total = 999")
+        connection.commit()
+    finally:
+        connection.close()
+
+    expected_taxable = int(
+        _scalar(
+            path,
+            "SELECT COALESCE(SUM(line_total), 0) FROM sale_items "
+            f"WHERE sale_id = {seeded['sale_id']}",
+        )
+    )
+
+    upgraded = Database(path)
+    try:
+        result = migrate_if_needed(upgraded, workspace.backups)
+        assert result is not None
+        assert result.from_version == 11
+        assert result.to_version == 12
+        assert result.applied_versions == (12,)
+        assert upgraded.schema_version() == 12
+        assert upgraded.integrity_check()[0] is True
+    finally:
+        upgraded.close()
+
+    for table, columns in V12_COLUMNS.items():
+        assert columns <= _column_names(path, table)
+    assert "ix_payments_sale_return_id" in _index_names(path)
+    assert _foreign_key_violations(path) == []
+    assert _rows(path, "SELECT tax_category FROM products") == [("inclusive",)]
+    assert _rows(path, "SELECT tax_category, tax_rate_bp FROM sale_items") == [
+        ("exclusive", 1400)
+    ]
+    assert _rows(path, "SELECT tax_total FROM sale_returns") == [(500,)]
+    assert _rows(path, "SELECT tax_amount FROM sale_return_items") == [(700,)]
+    assert _rows(path, "SELECT sale_return_id FROM payments ORDER BY id") == [
+        (seeded["return_id"],),
+        (None,),
+    ]
+    assert _rows(path, "SELECT id, taxable_total FROM sales ORDER BY id") == [
+        (seeded["sale_id"], expected_taxable)
+    ]
+
+
+def test_v11_to_v12_skips_existing_tax_category_and_adds_remaining_columns(
+    container: object, admin: object, workspace: object
+) -> None:
+    assert isinstance(container, AppContainer)
+    assert isinstance(admin, Actor)
+    assert isinstance(workspace, WorkspacePaths)
+    seeded = _seed_v11_business_data(container, admin)
+    container.db.close()
+    path = _database_path(workspace)
+    _downgrade_to_v11(path)
+
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute(V12_ADD_COLUMN_SQL[0])
+        connection.execute(
+            "UPDATE products SET tax_category = 'legacy-value' WHERE id = ?",
+            (seeded["product_id"],),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    expected_taxable = int(
+        _scalar(
+            path,
+            "SELECT COALESCE(SUM(line_total), 0) FROM sale_items "
+            f"WHERE sale_id = {seeded['sale_id']}",
+        )
+    )
+
+    upgraded = Database(path)
+    try:
+        result = migrate_if_needed(upgraded, workspace.backups)
+        assert result is not None
+        assert result.from_version == 11
+        assert result.to_version == 12
+        assert result.applied_versions == (12,)
+        assert upgraded.schema_version() == 12
+        assert upgraded.integrity_check()[0] is True
+    finally:
+        upgraded.close()
+
+    for table, columns in V12_COLUMNS.items():
+        assert columns <= _column_names(path, table)
+    assert "ix_payments_sale_return_id" in _index_names(path)
+    assert _foreign_key_violations(path) == []
+    assert _rows(path, "SELECT tax_category FROM products") == [("exempt",)]
+    assert _rows(path, "SELECT tax_category, tax_rate_bp FROM sale_items") == [
+        ("exempt", 0)
+    ]
+    assert _rows(path, "SELECT id, taxable_total FROM sales ORDER BY id") == [
+        (seeded["sale_id"], expected_taxable)
+    ]
+    assert _rows(path, "SELECT sale_return_id FROM payments ORDER BY id") == [
+        (None,),
+        (None,),
+    ]

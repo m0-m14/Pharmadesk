@@ -40,6 +40,7 @@ from pharmadesk.application.permissions import (
     PermissionDeniedError,
 )
 from pharmadesk.bootstrap.container import AppContainer
+from pharmadesk.infrastructure.persistence.session import DEFAULT_CATALOG_URL
 from pharmadesk.ui import widgets as widgets_module
 from pharmadesk.ui.catalog_updates import CatalogUpdateWorker
 from pharmadesk.ui.main_window import MainWindow
@@ -159,7 +160,9 @@ def test_catalog_update_settings_defaults_and_validation(
     settings = container.settings
     assert settings.get_bool("catalog.auto_check_enabled") is True
     assert settings.get_bool("catalog.auto_apply_enabled") is False
-    assert settings.get_str("catalog.online_url") == ""
+    assert settings.get_str("catalog.online_url") == DEFAULT_CATALOG_URL
+    assert settings.get_str("catalog.online_url") == "https://m0-m14.github.io/Pharmadesk/"
+    assert settings.all(actor)["catalog.online_url"] == DEFAULT_CATALOG_URL
 
     settings.update(
         actor,
@@ -173,7 +176,12 @@ def test_catalog_update_settings_defaults_and_validation(
     assert settings.get_bool("catalog.auto_apply_enabled") is True
 
     settings.update(actor, {"catalog.online_url": "   "})
-    assert settings.get_str("catalog.online_url") == ""
+    assert settings.get_str("catalog.online_url") == DEFAULT_CATALOG_URL
+    settings.update(actor, {"catalog.online_url": "https://m0-m14.github.io/Pharmadesk"})
+    assert settings.get_str("catalog.online_url") == DEFAULT_CATALOG_URL
+    settings.update(actor, {"catalog.online_url": "https://m0-m14.github.io/Pharmadesk/"})
+    assert settings.get_str("catalog.online_url") == DEFAULT_CATALOG_URL
+    settings.update(actor, {"catalog.online_url": BASE})
 
     with pytest.raises(CatalogOnlineError):
         settings.update(actor, {"catalog.online_url": "http://insecure.example.test"})
@@ -396,11 +404,18 @@ def test_check_for_updates_reports_errors_and_respects_disabled_and_permissions(
     container: AppContainer, admin: object, tmp_path: Path
 ) -> None:
     actor = cast(Actor, admin)
-    service = _service(container, tmp_path, _FakeTransport({1: b"not-a-signed-package"}))
+    default_transport = _FakeTransport({1: b"not-a-signed-package"})
+    service = _service(container, tmp_path, default_transport)
 
-    # No URL configured and env client disabled -> local-only, no network.
-    no_url = service.check_for_updates(actor, force=True)
-    assert no_url.status == CATALOG_UPDATE_DISABLED
+    # No stored URL -> the official default URL is used, never offline.
+    default_status = service.status(actor)
+    assert default_status.online_enabled is True
+    assert default_status.online_base_url == DEFAULT_CATALOG_URL.rstrip("/")
+    assert service.auto_check_configured() is True
+    default_check = service.check_for_updates(actor)
+    assert default_check.status == CATALOG_UPDATE_ERROR
+    assert default_transport.calls
+    assert default_transport.calls[0].startswith(DEFAULT_CATALOG_URL.rstrip("/"))
     assert _prices(container, actor) == {}
 
     container.settings.update(actor, {"catalog.online_url": BASE})
@@ -588,7 +603,7 @@ def test_settings_page_persists_catalog_update_controls(
     del admin
     page = SettingsPage(container)
     qtbot.addWidget(page)  # type: ignore[attr-defined]
-    assert page.catalog_online_url.text() == ""
+    assert page.catalog_online_url.text() == DEFAULT_CATALOG_URL
     assert page.catalog_auto_check.isChecked() is True
     assert page.catalog_auto_apply.isChecked() is False
 

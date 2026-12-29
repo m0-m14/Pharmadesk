@@ -70,6 +70,7 @@ from pharmadesk.infrastructure.persistence.models import (
     ProductPriceHistory,
     ProductUnit,
 )
+from pharmadesk.infrastructure.persistence.session import DEFAULT_CATALOG_URL
 
 _COUNT_MODELS = (
     Manufacturer,
@@ -195,8 +196,8 @@ def test_status_permissions_and_default_keyring(container: AppContainer, admin: 
     assert status.next_sequence == 1
     assert status.applied_package_count == 0
     assert status.keyring_key_ids == ()
-    assert status.online_enabled is False
-    assert status.online_base_url == ""
+    assert status.online_enabled is True
+    assert status.online_base_url == DEFAULT_CATALOG_URL.rstrip("/")
     assert default_service.list_applied(actor) == []
     assert default_service.online is None
     assert default_service.keyring.key_ids == ()
@@ -2720,8 +2721,8 @@ def test_online_client_fetches_signed_packages_and_service_applies_in_order(
         container.db, container.clock, keyring=catalog_keyring(), online=disabled
     )
     status_disabled = service_disabled.status(actor)
-    assert status_disabled.online_enabled is False
-    assert status_disabled.online_base_url == ""
+    assert status_disabled.online_enabled is True
+    assert status_disabled.online_base_url == DEFAULT_CATALOG_URL.rstrip("/")
     with pytest.raises(CatalogOnlineError):
         HttpCatalogClient(base_url="http://insecure.example.test")
 
@@ -2745,8 +2746,8 @@ def test_container_reads_catalog_keyring_and_online_url_from_env(
         assert app.catalog_sync.online is app.catalog_online
         status = app.catalog_sync.status(admin)
         assert status.keyring_key_ids == ("catalog-2026",)
-        assert status.online_enabled is False
-        assert status.online_base_url == ""
+        assert status.online_enabled is True
+        assert status.online_base_url == DEFAULT_CATALOG_URL.rstrip("/")
     finally:
         app.close()
 

@@ -45,6 +45,7 @@ from pharmadesk.application.stock_queries import (
     sellable_condition,
     sellable_total,
 )
+from pharmadesk.application.unit_pricing import derive_sub_unit, plan_derived_repricing
 from pharmadesk.domain.barcode import (
     BarcodeError,
     BarcodeSymbology,
@@ -1052,6 +1053,7 @@ class CatalogService:
                     select(ProductUnit).where(ProductUnit.product_id == product_id)
                 ).all()
             }
+            price_changed_units: list[ProductUnit] = []
             for unit_input in data.units:
                 name = compact_text(unit_input.name_ar)
                 unit = existing_units.get(name)
@@ -1085,12 +1087,22 @@ class CatalogService:
                             new_price=unit_input.retail_price,
                             reason=reason or "تعديل بيانات الصنف",
                         )
+                        price_changed_units.append(unit)
                     unit.factor_to_base = unit_input.factor_to_base
                     unit.retail_price = unit_input.retail_price
                     unit.is_default_sale = unit_input.is_default_sale
                     unit.is_default_purchase = unit_input.is_default_purchase
                     if unit_input.barcode.strip():
                         self._ensure_barcode(session, product, unit, unit_input.barcode.strip())
+            for changed_unit in price_changed_units:
+                self._reprice_derived_units(
+                    session,
+                    actor=actor,
+                    product=product,
+                    reference_unit=changed_unit,
+                    new_reference_price=changed_unit.retail_price,
+                    reason=reason or "تعديل بيانات الصنف",
+                )
             default_unit = session.scalar(
                 select(ProductUnit).where(
                     ProductUnit.product_id == product.id, ProductUnit.is_default_sale.is_(True)
@@ -1225,27 +1237,58 @@ class CatalogService:
 
     def add_unit(self, actor: Actor, product_id: int, data: UnitInput) -> int:
         require(actor, CATALOGUE_EDIT)
-        if data.factor_to_base <= Quantity.zero():
+        derived = data.derived_from_unit_id is not None or data.sub_unit_count is not None
+        if derived:
+            if data.derived_from_unit_id is None or data.sub_unit_count is None:
+                raise ValidationError("الوحدة الفرعية تحتاج الوحدة المرجعية وعدد الوحدات معًا")
+            if isinstance(data.sub_unit_count, bool) or not isinstance(data.sub_unit_count, int):
+                raise ValidationError("عدد الوحدات الفرعية يجب أن يكون عددًا صحيحًا")
+            if data.sub_unit_count < 2:
+                raise ValidationError("عدد الوحدات الفرعية يجب أن يكون 2 على الأقل")
+        elif data.factor_to_base <= Quantity.zero():
             raise ValidationError("معامل التحويل يجب أن يكون أكبر من صفر")
+        if not derived and data.retail_price < Money.zero():
+            raise ValidationError("سعر الوحدة لا يكون سالبًا")
         with self._db.transaction() as session:
             product = session.get(Product, product_id)
             if product is None:
                 raise NotFoundError("الصنف غير موجود")
+            name = compact_text(data.name_ar)
+            if not name:
+                raise ValidationError("اسم الوحدة مطلوب")
             if (
                 session.scalar(
                     select(ProductUnit).where(
                         ProductUnit.product_id == product_id,
-                        ProductUnit.name_ar == compact_text(data.name_ar),
+                        ProductUnit.name_ar == name,
                     )
                 )
                 is not None
             ):
                 raise ConflictError("اسم الوحدة مستخدم بالفعل لنفس الصنف")
+            factor = data.factor_to_base
+            retail_price = data.retail_price
+            reference: ProductUnit | None = None
+            if derived:
+                assert data.derived_from_unit_id is not None
+                assert data.sub_unit_count is not None
+                reference = session.get(ProductUnit, data.derived_from_unit_id)
+                if reference is None or reference.product_id != product_id:
+                    raise NotFoundError("الوحدة المرجعية غير موجودة لهذا الصنف")
+                factor, retail_price = derive_sub_unit(
+                    reference.factor_to_base,
+                    reference.retail_price,
+                    data.sub_unit_count,
+                )
+                if factor <= Quantity.zero():
+                    raise ValidationError(
+                        "عدد الوحدات الفرعية كبير جدًا: معامل التحويل الناتج يساوي صفرًا"
+                    )
             unit = ProductUnit(
                 product_id=product_id,
-                name_ar=compact_text(data.name_ar),
-                factor_to_base=data.factor_to_base,
-                retail_price=data.retail_price,
+                name_ar=name,
+                factor_to_base=factor,
+                retail_price=retail_price,
                 is_default_sale=data.is_default_sale,
                 is_default_purchase=data.is_default_purchase,
             )
@@ -1259,9 +1302,62 @@ class CatalogService:
                 action="product_unit.create",
                 entity_type="product_unit",
                 entity_uid=product.uid,
-                after={"name_ar": unit.name_ar},
+                after={
+                    "name_ar": unit.name_ar,
+                    "factor_to_base": str(unit.factor_to_base),
+                    "retail_price": str(unit.retail_price),
+                    "derived_from_unit": reference.name_ar if reference is not None else None,
+                    "sub_unit_count": data.sub_unit_count if derived else None,
+                },
             )
             return unit.id
+
+    def _reprice_derived_units(
+        self,
+        session: Session,
+        *,
+        actor: Actor,
+        product: Product,
+        reference_unit: ProductUnit,
+        new_reference_price: Money,
+        reason: str,
+    ) -> list[tuple[ProductUnit, Money]]:
+        """Recalculate local sub-units derived from a unit whose price changed."""
+        units = list(
+            session.scalars(
+                select(ProductUnit).where(ProductUnit.product_id == product.id)
+            ).all()
+        )
+        repriced: list[tuple[ProductUnit, Money]] = []
+        for item in plan_derived_repricing(units, reference_unit, new_reference_price):
+            candidate = item.unit
+            candidate.retail_price = item.new_price
+            self._record_price_change(
+                session,
+                actor=actor,
+                product_id=product.id,
+                unit_id=candidate.id,
+                old_price=item.old_price,
+                new_price=item.new_price,
+                reason=f"إعادة حساب تلقائية من «{reference_unit.name_ar}»: {reason}",
+            )
+            write_audit(
+                session,
+                actor=actor,
+                action="product_unit.reprice_derived",
+                entity_type="product_unit",
+                entity_uid=product.uid,
+                before={"name_ar": candidate.name_ar, "retail_price": str(item.old_price)},
+                after={
+                    "name_ar": candidate.name_ar,
+                    "retail_price": str(item.new_price),
+                    "reference_unit": reference_unit.name_ar,
+                    "sub_unit_count": item.sub_unit_count,
+                },
+                reason=reason,
+            )
+            repriced.append((candidate, item.old_price))
+        return repriced
 
     def add_barcode(
         self,
@@ -1392,6 +1488,15 @@ class CatalogService:
                 new_price=new_price,
                 reason=reason,
             )
+            if old_price != new_price:
+                self._reprice_derived_units(
+                    session,
+                    actor=actor,
+                    product=product,
+                    reference_unit=unit,
+                    new_reference_price=new_price,
+                    reason=reason,
+                )
             if unit.is_default_sale:
                 product.retail_price = new_price
             product.updated_at = utc_now_iso()

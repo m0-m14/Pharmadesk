@@ -53,6 +53,7 @@ from pharmadesk.application.permissions import (
     Actor,
     require,
 )
+from pharmadesk.application.unit_pricing import plan_derived_repricing
 from pharmadesk.domain.barcode import parse_barcode
 from pharmadesk.domain.catalog_package import (
     PACKAGE_EXTENSION,
@@ -80,7 +81,12 @@ from pharmadesk.infrastructure.persistence.models import (
     SaleItem,
     User,
 )
-from pharmadesk.infrastructure.persistence.session import Database, get_setting, utc_now_iso
+from pharmadesk.infrastructure.persistence.session import (
+    DEFAULT_CATALOG_URL,
+    Database,
+    get_setting,
+    utc_now_iso,
+)
 
 _SCALE = 1000
 _PLAN_FORMAT = "pharmadesk.catalog.plan/1"
@@ -288,32 +294,42 @@ class CatalogSyncService:
         with self._db.read() as session:
             return get_setting(session, key, default)
 
+    def _client_for_url(self, url: str) -> HttpCatalogClient:
+        if self._online is not None and self._online.transport is not None:
+            return HttpCatalogClient(
+                base_url=url,
+                timeout=self._online.timeout,
+                transport=self._online.transport,
+            )
+        return HttpCatalogClient(base_url=url, transport=self._transport)
+
+    @staticmethod
+    def _is_default_url(url: str) -> bool:
+        return not url.strip() or url.strip().rstrip("/") == DEFAULT_CATALOG_URL.rstrip("/")
+
     def _resolve_online_client(self) -> HttpCatalogClient | None:
-        """Return the effective online client (in-app URL first, then env)."""
+        """Return the effective online client.
+
+        A custom stored URL always wins.  When the stored URL is blank or equals
+        the built-in official URL, the configured env client is used if it is
+        enabled; otherwise the built-in official catalogue source is used.
+        """
         raw_url = self._setting("catalog.online_url", "")
         setting_url = raw_url.strip() if isinstance(raw_url, str) else ""
-        if setting_url:
-            if self._online is not None and self._online.transport is not None:
-                return HttpCatalogClient(
-                    base_url=setting_url,
-                    timeout=self._online.timeout,
-                    transport=self._online.transport,
-                )
-            return HttpCatalogClient(base_url=setting_url, transport=self._transport)
+        if not self._is_default_url(setting_url):
+            return self._client_for_url(setting_url)
         if self._online is not None and self._online.enabled:
             return self._online
-        return None
+        return self._client_for_url(DEFAULT_CATALOG_URL)
 
     def auto_check_configured(self) -> bool:
-        """Cheap preflight before spawning the background update check."""
+        """Cheap preflight before spawning the background update check.
+
+        The official catalogue URL is always available, so only an explicit
+        ``catalog.auto_check_enabled = false`` disables background checks.
+        """
         with self._db.read() as session:
-            enabled = bool(get_setting(session, "catalog.auto_check_enabled", True))
-            raw_url = get_setting(session, "catalog.online_url", "")
-        if not enabled:
-            return False
-        if isinstance(raw_url, str) and raw_url.strip():
-            return True
-        return bool(self._online is not None and self._online.enabled)
+            return bool(get_setting(session, "catalog.auto_check_enabled", True))
 
     # ------------------------------------------------------------------ reads
     def status(self, actor: Actor) -> CatalogSyncStatus:
@@ -1684,6 +1700,7 @@ class CatalogSyncService:
                     select(ProductUnit).where(ProductUnit.product_id == product.id)
                 ).all():
                     unit_by_name[existing_unit.name_ar] = existing_unit
+            repriced_references: list[ProductUnit] = []
             for unit_op in drug_op.units:
                 if unit_op.action == "conflict":
                     continue
@@ -1708,6 +1725,7 @@ class CatalogSyncService:
                             "أثناء التطبيق. أعد معاينة الحزمة."
                         )
                     unit_row = found_unit
+                    factor_changed = unit_row.factor_to_base != unit_op.factor_to_base
                     unit_row.factor_to_base = unit_op.factor_to_base
                     unit_row.retail_price = unit_op.retail_price
                     unit_row.is_default_sale = unit_op.is_default_sale
@@ -1731,6 +1749,54 @@ class CatalogSyncService:
                                 source="catalog",
                                 catalog_sequence=sequence,
                             )
+                        )
+                        # Local sub-units (e.g. strips) follow the package price.
+                        # A changed factor breaks the known integer ratio, so
+                        # only repricing is attempted when the factor is steady.
+                        if not factor_changed:
+                            repriced_references.append(unit_row)
+            if repriced_references:
+                product_units = list(
+                    session.scalars(
+                        select(ProductUnit).where(ProductUnit.product_id == product.id)
+                    ).all()
+                )
+                for reference_unit in repriced_references:
+                    for derived in plan_derived_repricing(
+                        product_units, reference_unit, reference_unit.retail_price
+                    ):
+                        candidate = derived.unit
+                        candidate.retail_price = derived.new_price
+                        session.add(
+                            ProductPriceHistory(
+                                product_id=product.id,
+                                unit_id=candidate.id,
+                                old_price=derived.old_price,
+                                new_price=derived.new_price,
+                                changed_by=actor.user_id,
+                                changed_at=now,
+                                reason=price_reason,
+                                source="catalog",
+                                catalog_sequence=sequence,
+                            )
+                        )
+                        write_audit(
+                            session,
+                            actor=actor,
+                            action="product_unit.reprice_derived",
+                            entity_type="product_unit",
+                            entity_uid=product.uid,
+                            before={
+                                "name_ar": candidate.name_ar,
+                                "retail_price": str(derived.old_price),
+                            },
+                            after={
+                                "name_ar": candidate.name_ar,
+                                "retail_price": str(derived.new_price),
+                                "reference_unit": reference_unit.name_ar,
+                                "sub_unit_count": derived.sub_unit_count,
+                            },
+                            reason=price_reason,
                         )
             session.flush()
 

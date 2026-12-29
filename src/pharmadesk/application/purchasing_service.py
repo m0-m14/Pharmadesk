@@ -62,8 +62,8 @@ from pharmadesk.domain.inventory import is_expired
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.pricing import (
     allocate_proportionally,
+    convert_to_base_quantity,
     divide_money,
-    multiply_quantity,
     round_money_2,
 )
 from pharmadesk.domain.quantity import Quantity
@@ -637,7 +637,7 @@ class PurchasingService:
                     raise ValidationError(
                         f"تاريخ صلاحية غير صالح للصنف {product.name_ar}: {exc}"
                     ) from exc
-            qty_base = multiply_quantity(line.qty_units, unit.factor_to_base.amount)
+            qty_base = convert_to_base_quantity(line.qty_units, unit.factor_to_base)
             gross = Money.rounded(line.unit_cost.amount * line.qty_units.amount, places=2)
             line_discount = line.line_discount
             if line_discount < Money.zero() or line_discount > gross:

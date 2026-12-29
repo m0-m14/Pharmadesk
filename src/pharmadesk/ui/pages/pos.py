@@ -20,7 +20,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pharmadesk.application.dto import CustomerRow, PaymentInput, ProductRow, ProductSuggestion
+from pharmadesk.application.dto import (
+    CustomerRow,
+    PaymentInput,
+    ProductDetail,
+    ProductRow,
+    ProductSuggestion,
+)
 from pharmadesk.application.errors import NotFoundError
 from pharmadesk.application.permissions import (
     CUSTOMERS_EDIT,
@@ -61,7 +67,11 @@ from pharmadesk.ui.widgets import (
 
 
 class ProductPickerDialog(FormDialog):
-    """Search products by name/barcode and return the chosen product id."""
+    """Search products and return the chosen product, unit and quantity.
+
+    Purchase screens only read ``selected_product_id``; the POS additionally
+    uses ``selected_unit_id`` (for strips/sub-units) and ``selected_quantity``.
+    """
 
     def __init__(
         self,
@@ -73,8 +83,11 @@ class ProductPickerDialog(FormDialog):
         super().__init__(title, parent)
         self.container = container
         self.selected_product_id: int | None = None
+        self.selected_unit_id: int | None = None
+        self.selected_quantity: Quantity = Quantity("1")
         self._rows: list[ProductRow] = []
-        self.resize(760, 480)
+        self._detail: ProductDetail | None = None
+        self.resize(780, 520)
 
         search_row = QHBoxLayout()
         self.search = QLineEdit()
@@ -95,7 +108,22 @@ class ProductPickerDialog(FormDialog):
             stretch=(0, 1),
         )
         self.table.doubleClicked.connect(lambda _index: self._choose())
+        self.table.itemSelectionChanged.connect(self._on_product_selected)
         self.form_host.addWidget(self.table, 1)
+
+        pick_row = QHBoxLayout()
+        pick_row.addWidget(QLabel("الوحدة"))
+        self.unit_combo = QComboBox()
+        self.unit_combo.setMinimumWidth(260)
+        self.unit_combo.setToolTip("اختر العلبة أو الشريط (الوحدات الفرعية)")
+        pick_row.addWidget(self.unit_combo, 1)
+        pick_row.addWidget(QLabel("الكمية"))
+        self.quantity = QLineEdit("1")
+        self.quantity.setFixedWidth(80)
+        self.quantity.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.quantity.setToolTip("عدد الوحدات المطلوبة من الوحدة المختارة")
+        pick_row.addWidget(self.quantity)
+        self.form_host.addLayout(pick_row)
 
         add_button = primary_button("إضافة إلى الفاتورة")
         add_button.clicked.connect(self._choose)
@@ -112,24 +140,75 @@ class ProductPickerDialog(FormDialog):
         if not ok or products is None:
             return
         self._rows = list(products)
+        self._detail = None
+        self.unit_combo.clear()
         rows = [
             [
                 product.name_ar,
                 product.scientific_name,
                 money_text(product.retail_price),
                 qty_text(product.sellable),
-                "علبة" if product.form else "",
+                product.form or "—",
             ]
             for product in products
         ]
         fill_table(self.table, rows, row_ids=[product.id for product in products])
+
+    def _on_product_selected(self) -> None:
+        row = selected_row(self.table)
+        if row is None or row >= len(self._rows):
+            return
+        product_id = self._rows[row].id
+        if self._detail is not None and self._detail.id == product_id:
+            return
+        ok, detail = attempt_value(
+            self,
+            lambda: self.container.catalog.get_product(
+                product_id, actor=self.container.require_actor()
+            ),
+        )
+        if not ok or detail is None:
+            self._detail = None
+            self.unit_combo.clear()
+            return
+        self._detail = detail
+        self.unit_combo.blockSignals(True)
+        self.unit_combo.clear()
+        default_index = 0
+        for index, unit in enumerate(detail.units):
+            self.unit_combo.addItem(
+                f"{unit.name_ar} — {money_text(unit.retail_price)} ج.م", unit.id
+            )
+            if unit.is_default_sale:
+                default_index = index
+        if detail.units:
+            self.unit_combo.setCurrentIndex(default_index)
+        self.unit_combo.blockSignals(False)
 
     def _choose(self) -> None:
         row = selected_row(self.table)
         if row is None or row >= len(self._rows):
             warning(self, "اختيار صنف", "اختر صنفًا من القائمة أولًا.")
             return
-        self.selected_product_id = self._rows[row].id
+        product_id = self._rows[row].id
+        if self._detail is None or self._detail.id != product_id:
+            self._on_product_selected()
+        try:
+            quantity = Quantity(self.quantity.text().strip() or "1")
+        except Exception:
+            warning(self, "الكمية", "أدخل كمية رقمية صحيحة أكبر من صفر.")
+            self.quantity.setFocus()
+            self.quantity.selectAll()
+            return
+        if quantity <= Quantity.zero():
+            warning(self, "الكمية", "أدخل كمية أكبر من صفر.")
+            self.quantity.setFocus()
+            self.quantity.selectAll()
+            return
+        unit_id = self.unit_combo.currentData()
+        self.selected_product_id = product_id
+        self.selected_unit_id = int(unit_id) if unit_id is not None else None
+        self.selected_quantity = quantity
         self.accept()
 
 
@@ -553,8 +632,12 @@ class PosPage(BasePage):
         self.scan.installEventFilter(self)
         search_button = primary_button("بحث / إضافة")
         search_button.clicked.connect(self._manual_entry)
+        self.pick_button = ghost_button("اختيار وحدة / كمية (F5)")
+        self.pick_button.setToolTip("اختر صنفًا ثم وحدته (علبة أو شريط) والكمية")
+        self.pick_button.clicked.connect(lambda: self._open_picker(""))
         scan_row.addWidget(self.scan, 1)
         scan_row.addWidget(search_button)
+        scan_row.addWidget(self.pick_button)
         top.body.addLayout(scan_row)
 
         self.suggestions = QListWidget()
@@ -669,6 +752,7 @@ class PosPage(BasePage):
         QShortcut(QKeySequence("F2"), self).activated.connect(self._focus_scan)
         QShortcut(QKeySequence("F3"), self).activated.connect(self._new_cart)
         QShortcut(QKeySequence("F4"), self).activated.connect(self._focus_quantity)
+        QShortcut(QKeySequence("F5"), self).activated.connect(lambda: self._open_picker(""))
         QShortcut(QKeySequence("F6"), self).activated.connect(self._focus_customer)
         QShortcut(QKeySequence("F7"), self).activated.connect(self._show_batch_details)
         QShortcut(QKeySequence("F8"), self).activated.connect(self._checkout_cash)
@@ -708,6 +792,7 @@ class PosPage(BasePage):
             "F2 — البحث / مسح الباركود\n"
             "F3 — فاتورة جديدة\n"
             "F4 — تعديل كمية البند المحدد\n"
+            "F5 — اختيار صنف ووحدته (علبة/شريط) وكميته\n"
             "F6 — اختيار العميل\n"
             "F7 — تفاصيل الدفعات والصلاحية (FEFO)\n"
             "F8 — دفع نقدي\n"
@@ -1024,7 +1109,8 @@ class PosPage(BasePage):
                     self.actor,
                     self.cart,
                     product_id=dialog.selected_product_id or 0,
-                    quantity=Quantity("1"),
+                    unit_id=dialog.selected_unit_id,
+                    quantity=dialog.selected_quantity,
                 ),
             )
             if ok and outcome is not None:

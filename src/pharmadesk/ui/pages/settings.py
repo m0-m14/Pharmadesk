@@ -171,7 +171,7 @@ class SettingsPage(BasePage):
         catalogue_form = QFormLayout()
         self.catalog_online_url = QLineEdit()
         self.catalog_online_url.setPlaceholderText(
-            "https://<account>.github.io/<repo> — اتركه فارغًا للوضع المحلي فقط"
+            "https://m0-m14.github.io/Pharmadesk/ — الرابط الرسمي الافتراضي"
         )
         self.catalog_online_url.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.catalog_auto_check = QCheckBox(
@@ -185,9 +185,12 @@ class SettingsPage(BasePage):
         catalogue_form.addRow("التطبيق التلقائي", self.catalog_auto_apply)
         catalogue.body.addLayout(catalogue_form)
         catalogue_note = QLabel(
-            "يبقى التطبيق محليًا ومجانيًا. عند ضبط الرابط يفحص البرنامج الحزم الموقّعة "
-            "الجديدة في الخلفية ويعرض تنبيهًا للمدير للمعاينة. التطبيق التلقائي معطّل "
-            "افتراضيًا؛ تفعيله قد يغيّر أسعار البيع في الدليل دون مراجعة يدوية."
+            "يبقى التطبيق محليًا ومجانيًا. الرابط الرسمي الافتراضي هو "
+            "https://m0-m14.github.io/Pharmadesk/ وتركه فارغًا يعيد تعيينه إليه. "
+            "يفحص البرنامج الحزم الموقّعة الجديدة في الخلفية عند بدء التشغيل "
+            "ويعرض تنبيهًا للمدير للمعاينة. الفحص التلقائي مفعّل افتراضيًا، "
+            "أما التطبيق التلقائي فمعطّل افتراضيًا؛ تفعيله قد يغيّر أسعار البيع "
+            "في الدليل دون مراجعة يدوية."
         )
         catalogue_note.setObjectName("Muted")
         catalogue_note.setWordWrap(True)

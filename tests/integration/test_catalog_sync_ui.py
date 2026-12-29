@@ -41,6 +41,7 @@ from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.infrastructure.persistence.models import Manufacturer, Product
+from pharmadesk.infrastructure.persistence.session import DEFAULT_CATALOG_URL
 from pharmadesk.ui import widgets as widgets_module
 from pharmadesk.ui.formatting import unit_money_text
 from pharmadesk.ui.pages import catalogue_sync as catalogue_sync_module
@@ -481,7 +482,9 @@ def test_catalogue_sync_page_initial_state_and_invalid_file(
     assert "المفتاح المستخدم آخر مرة: —" in status
     assert "بصمة آخر خطة: —" in status
     assert "عدد الحزم المطبقة: 0" in status
-    assert page.online_label.text() == "المزامنة عبر الإنترنت: معطّلة — الوضع المحلي فقط"
+    assert page.online_label.text() == (
+        f"المزامنة عبر الإنترنت: مفعّلة ({DEFAULT_CATALOG_URL.rstrip('/')})"
+    )
     assert page.keys_label.text() == (
         "مفاتيح التحقق المهيأة (CATALOG_PUBLIC_KEYS): " + CATALOG_KEY_ID
     )

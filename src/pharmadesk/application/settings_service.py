@@ -9,11 +9,20 @@ from pharmadesk.application.catalog_online import HttpCatalogClient
 from pharmadesk.application.errors import ValidationError
 from pharmadesk.application.permissions import ADMIN_SETTINGS, Actor, require
 from pharmadesk.infrastructure.persistence.session import (
+    DEFAULT_CATALOG_URL,
     DEFAULT_SETTINGS,
     Database,
     get_setting,
     set_setting,
 )
+
+
+def _effective_value(key: str, value: object) -> object:
+    """Apply read-time defaults for databases created before a default existed."""
+    if key == "catalog.online_url":
+        text = value.strip() if isinstance(value, str) else ""
+        return text or DEFAULT_CATALOG_URL
+    return value
 
 
 class SettingsService:
@@ -23,7 +32,10 @@ class SettingsService:
     def all(self, actor: Actor) -> dict[str, Any]:
         require(actor, ADMIN_SETTINGS)
         with self._db.read() as session:
-            return {key: get_setting(session, key) for key in DEFAULT_SETTINGS}
+            return {
+                key: _effective_value(key, get_setting(session, key))
+                for key in DEFAULT_SETTINGS
+            }
 
     def get(self, actor: Actor, key: str, default: object = None) -> Any:
         require(actor, ADMIN_SETTINGS)
@@ -31,7 +43,7 @@ class SettingsService:
 
     def _get(self, key: str, default: object = None) -> Any:
         with self._db.read() as session:
-            return get_setting(session, key, default)
+            return _effective_value(key, get_setting(session, key, default))
 
     def get_str(self, key: str, default: str = "") -> str:
         value = self._get(key, default)
@@ -115,13 +127,16 @@ class SettingsService:
                 raise ValidationError("رابط تحديث دليل الأدوية يجب أن يكون نصًا")
             cleaned_url = raw_url.strip()
             if not cleaned_url:
-                normalized["catalog.online_url"] = ""
+                # Blank resets to the official built-in catalogue source.
+                normalized["catalog.online_url"] = DEFAULT_CATALOG_URL
             else:
                 # Raises a clear CatalogOnlineError (a ValidationError subclass)
                 # for insecure or malformed URLs; stores the normalized form.
-                normalized["catalog.online_url"] = HttpCatalogClient(
-                    base_url=cleaned_url
-                ).base_url
+                candidate = HttpCatalogClient(base_url=cleaned_url).base_url
+                if candidate.rstrip("/") == DEFAULT_CATALOG_URL.rstrip("/"):
+                    normalized["catalog.online_url"] = DEFAULT_CATALOG_URL
+                else:
+                    normalized["catalog.online_url"] = candidate
         if "catalog.auto_check_enabled" in normalized or "catalog.auto_apply_enabled" in normalized:
             effective_check = normalized.get(
                 "catalog.auto_check_enabled",

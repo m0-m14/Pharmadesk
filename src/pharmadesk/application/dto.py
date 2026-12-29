@@ -236,6 +236,11 @@ class UnitInput:
     barcode: str = ""
     is_default_sale: bool = False
     is_default_purchase: bool = False
+    #: Optional derived sub-unit (e.g. a strip inside a box).  When set, the
+    #: service derives ``factor_to_base = reference.factor / sub_unit_count``
+    #: and ``retail_price = reference.retail_price / sub_unit_count``.
+    derived_from_unit_id: int | None = None
+    sub_unit_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

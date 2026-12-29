@@ -132,7 +132,7 @@ def test_frozen_build_still_uses_default_production_root(
 # --------------------------------------------------------- non-recursive ACL
 
 
-def test_acl_command_is_not_recursive_and_excludes_builtin_users() -> None:
+def test_acl_command_is_not_recursive_and_grants_users_and_group() -> None:
     root = _new_root()
     command = acl_command(root, group_sid="S-1-5-21-1000-2000-3000-4000")
     assert "/T" not in command
@@ -140,7 +140,7 @@ def test_acl_command_is_not_recursive_and_excludes_builtin_users() -> None:
     assert "/grant:r" in command
     assert any("(OI)(CI)" in part for part in command)
     assert any("S-1-5-21-1000-2000-3000-4000:(OI)(CI)M" in part for part in command)
-    assert not any("S-1-5-32-545" in part for part in command)
+    assert "*S-1-5-32-545:(OI)(CI)M" in command
     assert not any("S-1-1-0" in part for part in command)
 
 
@@ -384,5 +384,6 @@ def test_new_files_carry_required_aces() -> None:
     sids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     assert "S-1-5-18" in sids
     assert "S-1-5-32-544" in sids
+    assert "S-1-5-32-545" in sids
     assert group_sid in sids
-    assert "S-1-5-32-545" not in sids
+    assert "S-1-1-0" not in sids

@@ -1,18 +1,21 @@
 """Windows ACLs for the shared production data folder (OD-01 / OD-05).
 
-The installer owns the application files and creates the dedicated local group
-``PharmaDeskUsers`` once while elevated.  The first run owns the data folder
-and grants modify rights ONLY to ``PharmaDeskUsers`` (never ``BUILTIN\\Users``),
-while ``SYSTEM`` and ``BUILTIN\\Administrators`` keep full control.  Inherited
-entries are removed so no broad ``Everyone`` or ``Users`` rule can leak in from
-``%PROGRAMDATA%``.
+The installer owns the application files, creates the dedicated local group
+``PharmaDeskUsers`` once while elevated, prepares the shared data folder and
+grants Modify rights to both ``BUILTIN\\Users`` and ``PharmaDeskUsers``.  The
+installed application runs as a normal user, so ordinary pharmacy accounts
+must be able to write without a manual ``icacls`` step.  ``SYSTEM`` and
+``BUILTIN\\Administrators`` keep full control; ``Everyone`` is never granted
+access.  Inherited entries are removed from the root so unrelated broad ACEs
+cannot leak in from ``%PROGRAMDATA%``.
 
 The ACL is applied to a newly created empty root at creation time.  It is
 never reapplied recursively to an existing tree (`/T` is never used): doing so
 strips the inherited ACEs from already-created SQLite and log files and makes
-the data unreadable.  The only later reapplication is a non-recursive root
-upgrade when a root carries the legacy ``.acl-v1`` marker and no current
-``.acl-v2`` marker.
+the data unreadable.  In production the installer applies the ACL and writes
+the ``.acl-v2`` marker, so the runtime skips reapplication entirely.  The
+only later runtime reapplication is a non-recursive root upgrade when a root
+carries the legacy ``.acl-v1`` marker and no current ``.acl-v2`` marker.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from pharmadesk.bootstrap.paths import ACL_MARKER_NAME
 PHARMADESK_USERS_GROUP = "PharmaDeskUsers"
 SYSTEM_SID = "*S-1-5-18"
 ADMINS_SID = "*S-1-5-32-544"
+BUILTIN_USERS_SID = "*S-1-5-32-545"
 
 
 class AclError(RuntimeError):
@@ -121,6 +125,7 @@ def _grants_for_sid(group_sid: str) -> tuple[tuple[str, str], ...]:
     return (
         (SYSTEM_SID, "F"),  # SYSTEM
         (ADMINS_SID, "F"),  # BUILTIN\Administrators
+        (BUILTIN_USERS_SID, "M"),  # BUILTIN\Users (normal pharmacy accounts)
         (sid_arg, "M"),  # PharmaDeskUsers (OD-05)
     )
 
@@ -134,8 +139,9 @@ def acl_command(
     """Return the exact, non-recursive ACL command used for a new root.
 
     ``/T`` is deliberately absent.  The grants carry ``(OI)(CI)`` so newly
-    created subdirectories and files inherit the expected permissions.
-    ``BUILTIN\\Users`` (``S-1-5-32-545``) is deliberately NOT granted access.
+    created subdirectories and files inherit the expected permissions.  Both
+    ``BUILTIN\\Users`` (``S-1-5-32-545``) and ``PharmaDeskUsers`` receive
+    Modify; inherited entries are removed and ``Everyone`` is never granted.
     """
     resolved = group_sid
     if resolved is None:
@@ -164,9 +170,7 @@ def apply_data_acl(
 ) -> None:
     """Apply the hardened production ACL to ``root`` only, never recursively.
 
-    On non-Windows platforms this is a no-op.  On Windows a failure is fatal:
-    the application must never fall back to granting ``BUILTIN\\Users`` modify
-    access to pharmacy data.
+    On non-Windows platforms this is a no-op.  On Windows a failure is fatal.
     """
     if sys.platform != "win32":
         return
@@ -186,6 +190,7 @@ def apply_data_acl(
 
 __all__ = [
     "ADMINS_SID",
+    "BUILTIN_USERS_SID",
     "PHARMADESK_USERS_GROUP",
     "SYSTEM_SID",
     "AclError",

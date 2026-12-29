@@ -17,7 +17,7 @@ from pharmadesk.domain.pricing import (
     LineAmounts,
     calculate_invoice,
     calculate_line,
-    multiply_quantity,
+    convert_to_base_quantity,
     tax_rate_from_bp,
 )
 from pharmadesk.domain.quantity import Quantity
@@ -53,7 +53,7 @@ class CartItem:
 
     @property
     def qty_base(self) -> Quantity:
-        return multiply_quantity(self.qty_units, self.factor.amount)
+        return convert_to_base_quantity(self.qty_units, self.factor)
 
     def amounts(self) -> LineAmounts:
         rate = tax_rate_from_bp(self.tax_rate_bp) if self.tax_rate_bp else self.tax_rate

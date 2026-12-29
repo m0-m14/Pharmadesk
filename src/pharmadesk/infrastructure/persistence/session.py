@@ -59,6 +59,9 @@ if TYPE_CHECKING:
 CURRENT_SCHEMA_VERSION = 12
 APP_VERSION = "0.1.0"
 LOGGER = logging.getLogger("pharmadesk.persistence")
+#: Official catalogue package source.  Stored with a trailing slash; the HTTP
+#: client normalizes it to ``https://m0-m14.github.io/Pharmadesk``.
+DEFAULT_CATALOG_URL = "https://m0-m14.github.io/Pharmadesk/"
 
 DEFAULT_SETTINGS: dict[str, object] = {
     "pharmacy.name": "صيدلية",
@@ -89,10 +92,10 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "tax.rate_bp": 0,
     "receipt.show_tax": True,
     "receipt.show_discount": True,
-    # Online catalogue updates are checked silently once a URL is configured;
-    # automatic apply stays off until the owner explicitly enables it.
+    # Online catalogue updates are checked silently against the official
+    # source by default; automatic apply stays off until explicitly enabled.
     "catalog.auto_check_enabled": True,
-    "catalog.online_url": "",
+    "catalog.online_url": DEFAULT_CATALOG_URL,
     "catalog.auto_apply_enabled": False,
     "ui.sidebar.mode": "expanded",
 }

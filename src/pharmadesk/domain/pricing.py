@@ -75,6 +75,71 @@ def divide_quantity(quantity: Quantity, divisor: Decimal | int | str) -> Quantit
     return Quantity.rounded(raw, places=3)
 
 
+def reciprocal_divisor(factor: Quantity | Decimal | int | str) -> int | None:
+    """Return ``N`` when ``factor`` is the 3-decimal reciprocal of ``N``.
+
+    Strip-style sub-units cannot store ``1/3`` exactly; they store ``0.333``.
+    Recognising that factor as ``1 / N`` keeps stock conversion and pricing
+    exact (3 strips consume 1.000 box instead of 0.999).
+    """
+    if isinstance(factor, Quantity):
+        value = factor.amount
+    else:
+        if isinstance(factor, float):
+            raise TypeError("float is forbidden in quantity paths")
+        value = Decimal(factor)
+    if value <= Decimal(0):
+        return None
+    with localcontext(_CONTEXT):
+        exact = Decimal(1) / value
+        candidate = int(exact.to_integral_value(rounding=ROUND_HALF_UP))
+    if candidate < 2:
+        return None
+    if divide_quantity(Quantity("1"), candidate).amount == value:
+        return candidate
+    return None
+
+
+def convert_to_base_quantity(
+    qty_units: Quantity, factor: Quantity | Decimal | int | str
+) -> Quantity:
+    """Convert a package-unit quantity to base units.
+
+    Reciprocal factors such as ``0.333`` (one strip out of three per box) are
+    converted by exact division by their integer denominator, so one strip is
+    ``0.333``, two strips are ``0.667`` and three strips are exactly ``1.000``
+    box.  Every other factor uses the ordinary rounded multiplication.
+    """
+    divisor = reciprocal_divisor(factor)
+    if divisor is not None:
+        return divide_quantity(qty_units, divisor)
+    raw_factor = factor.amount if isinstance(factor, Quantity) else factor
+    return multiply_quantity(qty_units, raw_factor)
+
+
+def derived_sub_unit_count(reference_factor: Quantity, candidate_factor: Quantity) -> int | None:
+    """Return ``N`` when ``candidate_factor == round(reference_factor / N, 3)``.
+
+    Used to recognise a derived strip (local sub-unit) that follows its parent
+    unit's price: for a box with factor 1 and a strip with factor 0.333 the
+    count is 3.
+    """
+    if (
+        reference_factor <= Quantity.zero()
+        or candidate_factor <= Quantity.zero()
+        or candidate_factor >= reference_factor
+    ):
+        return None
+    with localcontext(_CONTEXT):
+        ratio = reference_factor.amount / candidate_factor.amount
+        count = int(ratio.to_integral_value(rounding=ROUND_HALF_UP))
+    if count < 2:
+        return None
+    if divide_quantity(reference_factor, count) != candidate_factor:
+        return None
+    return count
+
+
 def round_money_2(amount: Money) -> Money:
     return Money.rounded(amount.amount, places=2)
 

@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from html import escape as html_escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -35,9 +41,11 @@ from pharmadesk.application.permissions import (
     REPORTS_COST,
 )
 from pharmadesk.application.trade_status import trade_status_label
+from pharmadesk.application.unit_pricing import derive_sub_unit
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
+from pharmadesk.domain.text import normalize_digits
 from pharmadesk.ui.formatting import qty_text, unit_money_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.widgets import (
@@ -322,40 +330,160 @@ def _optional_int(value: object) -> int | None:
 
 
 class UnitDialog(FormDialog):
-    def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
+    """Add a selling unit; strips can be derived from a box (box = 3 strips)."""
+
+    def __init__(
+        self,
+        container: AppContainer,
+        units: tuple[UnitRow, ...] | list[UnitRow] = (),
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__("إضافة وحدة", parent)
         self.container = container
+        self.units = tuple(units)
         self.unit_result: tuple[str, UnitInput] | None = None
         form = QFormLayout()
+        form.setSpacing(8)
         self.name = QLineEdit()
+        self.name.setPlaceholderText("مثال: شريط")
+        self.mode = QComboBox()
+        self.mode.addItem("وحدة مستقلة (معامل تحويل مباشر)", "direct")
+        self.mode.addItem("وحدة فرعية من وحدة أخرى (مثل شريط من علبة)", "derived")
+        self.reference = QComboBox()
+        for unit in sorted(self.units, key=lambda item: (-item.factor_to_base.amount, item.id)):
+            self.reference.addItem(
+                f"{unit.name_ar} — المعامل {qty_text(unit.factor_to_base)} — "
+                f"{unit_money_text(unit.retail_price)} ج.م",
+                unit.id,
+            )
+        self.count = QLineEdit("3")
+        self.count.setPlaceholderText("عدد الشرائط في العلبة، مثال: 3")
+        self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.factor = QLineEdit("1")
         self.price = MoneyEdit()
         self.barcode = QLineEdit()
+        self.derived_note = QLabel("")
+        self.derived_note.setObjectName("Muted")
+        self.derived_note.setWordWrap(True)
         form.addRow("اسم الوحدة", self.name)
+        form.addRow("نوع التعريف", self.mode)
+        form.addRow("الوحدة المرجعية (العلبة)", self.reference)
+        form.addRow("عدد الوحدات الفرعية في الوحدة المرجعية", self.count)
         form.addRow("معامل التحويل للوحدة الأساسية", self.factor)
         form.addRow("سعر البيع", self.price)
         form.addRow("باركود", self.barcode)
+        form.addRow("", self.derived_note)
         self.form_host.addLayout(form)
+        if not self.units:
+            self.mode.setCurrentIndex(0)
+        else:
+            self.mode.setCurrentIndex(1)
+        self.mode.currentIndexChanged.connect(self._refresh_preview)
+        self.reference.currentIndexChanged.connect(self._refresh_preview)
+        self.count.textChanged.connect(self._refresh_preview)
+        self._refresh_preview()
+
+    @property
+    def is_derived(self) -> bool:
+        return str(self.mode.currentData() or "direct") == "derived"
+
+    def _selected_reference(self) -> UnitRow | None:
+        unit_id = self.reference.currentData()
+        for unit in self.units:
+            if unit.id == unit_id:
+                return unit
+        return None
+
+    def _parsed_count(self) -> int | None:
+        raw = normalize_digits(self.count.text().strip())
+        try:
+            count = int(raw)
+        except ValueError:
+            return None
+        return count if count >= 2 else None
+
+    def _refresh_preview(self) -> None:
+        derived = self.is_derived
+        self.reference.setEnabled(derived)
+        self.count.setEnabled(derived)
+        self.factor.setEnabled(not derived)
+        self.price.setEnabled(not derived)
+        if not derived:
+            self.derived_note.setText("")
+            return
+        reference = self._selected_reference()
+        if reference is None:
+            self.derived_note.setText("أضف الوحدة المرجعية (مثل العلبة) أولًا ثم أعد المحاولة.")
+            return
+        count = self._parsed_count()
+        if count is None:
+            self.derived_note.setText("أدخل عددًا صحيحًا أكبر من أو يساوي 2.")
+            return
+        factor, price = derive_sub_unit(
+            reference.factor_to_base, reference.retail_price, count
+        )
+        self.factor.setText(qty_text(factor))
+        self.price.set_money(price)
+        unit_name = self.name.text().strip() or "الوحدة الفرعية"
+        self.derived_note.setText(
+            f"{count} {unit_name} = 1 {reference.name_ar} — المعامل {qty_text(factor)} — "
+            f"السعر {unit_money_text(price)} ج.م. عند تغيير سعر {reference.name_ar} لاحقًا "
+            "يُعاد حساب سعر هذه الوحدة تلقائيًا."
+        )
 
     def on_accept(self) -> None:
-        try:
-            factor = Quantity(self.factor.text().strip() or "0")
-        except Exception as exc:
-            warning(self, "الوحدة", str(exc))
-            return
-        self.unit_result = (
-            self.name.text().strip(),
-            UnitInput(
-                name_ar=self.name.text().strip(),
-                factor_to_base=factor,
-                retail_price=self.price.money(),
-                barcode=self.barcode.text().strip(),
-                is_default_sale=False,
-            ),
-        )
-        if not self.unit_result[0]:
+        name = self.name.text().strip()
+        if not name:
             warning(self, "الوحدة", "اسم الوحدة مطلوب")
             return
+        barcode = self.barcode.text().strip()
+        if self.is_derived:
+            reference = self._selected_reference()
+            if reference is None:
+                warning(self, "الوحدة", "اختر الوحدة المرجعية (مثل العلبة) أولًا")
+                return
+            count = self._parsed_count()
+            if count is None:
+                warning(self, "الوحدة", "عدد الوحدات الفرعية يجب أن يكون عددًا صحيحًا 2 على الأقل")
+                return
+            factor, price = derive_sub_unit(
+                reference.factor_to_base, reference.retail_price, count
+            )
+            if factor <= Quantity.zero():
+                warning(self, "الوحدة", "عدد الوحدات الفرعية كبير جدًا على معامل التحويل")
+                return
+            self.unit_result = (
+                name,
+                UnitInput(
+                    name_ar=name,
+                    factor_to_base=factor,
+                    retail_price=price,
+                    barcode=barcode,
+                    is_default_sale=False,
+                    derived_from_unit_id=reference.id,
+                    sub_unit_count=count,
+                ),
+            )
+        else:
+            try:
+                factor = Quantity(self.factor.text().strip() or "0")
+                price = self.price.money()
+            except Exception as exc:
+                warning(self, "الوحدة", str(exc))
+                return
+            if factor <= Quantity.zero():
+                warning(self, "الوحدة", "معامل التحويل يجب أن يكون أكبر من صفر")
+                return
+            self.unit_result = (
+                name,
+                UnitInput(
+                    name_ar=name,
+                    factor_to_base=factor,
+                    retail_price=price,
+                    barcode=barcode,
+                    is_default_sale=False,
+                ),
+            )
         self.accept()
 
 
@@ -566,11 +694,31 @@ class PriceHistoryDialog(FormDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setVisible(False)
 
 
+def _print_barcode_document(html: str, parent: QWidget) -> bool:
+    """Send a barcode label document to a user-chosen printer."""
+    try:
+        from PySide6.QtGui import QTextDocument
+        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+    except ImportError:
+        warning(parent, "طباعة الباركود", "الطباعة غير متاحة على هذا النظام")
+        return False
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    dialog = QPrintDialog(printer, parent)
+    dialog.setWindowTitle("طباعة الباركود")
+    if not dialog.exec():
+        return False
+    document = QTextDocument()
+    document.setHtml(html)
+    document.print_(printer)
+    return True
+
+
 class ProductsPage(BasePage):
     def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
         super().__init__(container, parent)
         self._rows: list[ProductRow] = []
         self._detail: ProductDetail | None = None
+        self._barcode_value = ""
         header = PageHeader("الأصناف والأدوية", "الكتالوج وأسعار البيع والوحدات والباركود")
         self.add_button = primary_button("صنف جديد")
         self.add_button.clicked.connect(self._add)
@@ -646,9 +794,18 @@ class ProductsPage(BasePage):
         self.name_label = QLabel("اختر صنفًا لعرض التفاصيل")
         self.name_label.setObjectName("StatValue")
         self.name_label.setWordWrap(True)
+        self.name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.name_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding
+        )
         self.meta_label = QLabel("")
         self.meta_label.setObjectName("Muted")
         self.meta_label.setWordWrap(True)
+        self.meta_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.meta_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding
+        )
         details.body.addWidget(self.name_label)
         details.body.addWidget(self.meta_label)
 
@@ -672,7 +829,10 @@ class ProductsPage(BasePage):
         configure_table(
             self.units_table,
             ["الوحدة", "المعامل", "السعر", "باركود", "أساسية", "المصدر"],
+            stretch=(0,),
         )
+        self.units_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.units_table.setMinimumHeight(110)
         details.body.addWidget(self.units_table)
         unit_buttons = QHBoxLayout()
         add_unit = ghost_button("إضافة وحدة")
@@ -685,11 +845,35 @@ class ProductsPage(BasePage):
         details.body.addLayout(unit_buttons)
 
         details.body.addWidget(QLabel("الباركود"))
+        barcode_card = QHBoxLayout()
+        barcode_card.setSpacing(8)
+        self.barcode_label = QLabel("—")
+        self.barcode_label.setObjectName("StatValue")
+        self.barcode_label.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.barcode_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.barcode_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.barcode_label.setToolTip("الباركود الرئيسي للصنف — يمكن تحديده ونسخه")
+        self.copy_barcode_button = ghost_button("نسخ الباركود")
+        self.copy_barcode_button.clicked.connect(self._copy_barcode)
+        self.print_barcode_button = ghost_button("طباعة الباركود")
+        self.print_barcode_button.clicked.connect(self._print_barcode)
+        barcode_card.addWidget(self.barcode_label, 1)
+        barcode_card.addWidget(self.copy_barcode_button)
+        barcode_card.addWidget(self.print_barcode_button)
+        details.body.addLayout(barcode_card)
         self.barcodes_table = QTableWidget()
         configure_table(
             self.barcodes_table,
             ["الباركود", "الوحدة", "النوع", "رئيسي", "المصدر"],
+            stretch=(1, 2),
         )
+        self.barcodes_table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.barcodes_table.setMinimumHeight(90)
+        self.barcodes_table.itemSelectionChanged.connect(self._barcode_row_selected)
         details.body.addWidget(self.barcodes_table)
         barcode_buttons = QHBoxLayout()
         add_barcode = ghost_button("إضافة باركود")
@@ -705,7 +889,13 @@ class ProductsPage(BasePage):
         details.body.addLayout(barcode_buttons)
         details.body.addStretch(1)
         details.setMinimumWidth(420)
-        splitter.addWidget(details)
+        details_scroll = QScrollArea()
+        details_scroll.setWidgetResizable(True)
+        details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        details_scroll.setWidget(details)
+        details_scroll.setMinimumWidth(430)
+        splitter.addWidget(details_scroll)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
         self.root.addWidget(splitter, 1)
@@ -754,8 +944,10 @@ class ProductsPage(BasePage):
             select_table_row(self.table, 0)
         else:
             self._detail = None
+            self._barcode_value = ""
             self.name_label.setText("لا توجد أصناف مطابقة")
             self.meta_label.setText("")
+            self.barcode_label.setText("—")
             fill_table(self.units_table, [])
             fill_table(self.barcodes_table, [])
             fill_table(self.ingredients_table, [])
@@ -794,21 +986,25 @@ class ProductsPage(BasePage):
             if self.actor.can(REPORTS_COST)
             else ""
         )
-        self.meta_label.setText(
-            f"الكود: {detail.internal_code or '—'} | التصنيف: {detail.category or '—'} | "
-            f"الشركة: {detail.manufacturer or '—'}\n"
-            f"الشكل: {detail.form or '—'} | التركيز: {detail.strength or '—'} | "
-            f"الطريق: {detail.route or '—'} | العبوة: {detail.pack_size or '—'}\n"
-            f"ATC: {detail.atc_code or '—'} | تسجيل: {detail.registration_no or '—'} | "
-            f"التخزين: {detail.storage_conditions or '—'}\n"
+        # Short lines (at most two fields each) keep the wrapped label readable
+        # inside the scrollable details panel and never clip the header.
+        meta_lines = [
+            f"الكود: {detail.internal_code or '—'} | التصنيف: {detail.category or '—'}",
+            f"الشركة: {detail.manufacturer or '—'} | الشكل: {detail.form or '—'}",
+            f"التركيز: {detail.strength or '—'} | الطريق: {detail.route or '—'}",
+            f"العبوة: {detail.pack_size or '—'} | ATC: {detail.atc_code or '—'}",
+            f"تسجيل: {detail.registration_no or '—'} | التخزين: {detail.storage_conditions or '—'}",
             f"السعر: {unit_money_text(detail.retail_price)}{cost_text} | "
-            f"الرصيد: {qty_text(detail.on_hand)}\n"
+            f"الرصيد: {qty_text(detail.on_hand)}",
             f"المصدر: {'دليل الأدوية' if detail.catalog_source == 'catalog' else 'محلي'} | "
-            f"الكود العالمي: {detail.catalog_global_code or '—'} | "
+            f"الكود العالمي: {detail.catalog_global_code or '—'}",
             f"تسلسل المزامنة: "
             f"{detail.catalog_sequence if detail.catalog_sequence is not None else '—'} | "
-            f"حالة التداول: {trade_status_label(detail.trade_status)}"
-        )
+            f"حالة التداول: {trade_status_label(detail.trade_status)}",
+        ]
+        self.meta_label.setText("\n".join(meta_lines))
+        self.meta_label.updateGeometry()
+        self.name_label.updateGeometry()
         fill_table(
             self.ingredients_table,
             [[ingredient.name, ingredient.strength_text] for ingredient in detail.ingredients],
@@ -828,6 +1024,10 @@ class ProductsPage(BasePage):
             ],
             row_ids=[unit.id for unit in detail.units],
         )
+        # Keep the barcode column wide enough for the full 13-digit code.
+        self.units_table.resizeColumnToContents(3)
+        self.units_table.resizeColumnToContents(1)
+        self.units_table.resizeColumnToContents(2)
         fill_table(
             self.barcodes_table,
             [
@@ -842,6 +1042,72 @@ class ProductsPage(BasePage):
             ],
             row_ids=[barcode.id for barcode in detail.barcodes],
         )
+        self.barcodes_table.resizeColumnToContents(0)
+        primary = next(
+            (barcode for barcode in detail.barcodes if barcode.is_primary),
+            detail.barcodes[0] if detail.barcodes else None,
+        )
+        self._barcode_value = primary.barcode if primary is not None else ""
+        self.barcode_label.setText(self._barcode_value or "—")
+
+    def _barcode_row_selected(self) -> None:
+        detail = self._detail
+        if detail is None:
+            return
+        row = selected_row(self.barcodes_table)
+        if row is None or row >= len(detail.barcodes):
+            return
+        barcode = detail.barcodes[row]
+        self._barcode_value = barcode.barcode
+        self.barcode_label.setText(barcode.barcode)
+
+    def _copy_barcode(self) -> None:
+        value = self._barcode_value
+        if not value:
+            warning(self, "نسخ الباركود", "لا يوجد باركود لهذا الصنف")
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(value)
+        info(self, "الباركود", f"تم نسخ الباركود: {value}")
+
+    def _print_barcode(self) -> None:
+        detail = self._detail
+        value = self._barcode_value
+        if detail is None or not value:
+            warning(self, "طباعة الباركود", "لا يوجد باركود لهذا الصنف")
+            return
+        unit_name = ""
+        unit_price: Money | None = None
+        for barcode in detail.barcodes:
+            if barcode.barcode != value:
+                continue
+            unit_name = barcode.unit_name
+            unit_price = next(
+                (unit.retail_price for unit in detail.units if unit.id == barcode.unit_id),
+                None,
+            )
+            break
+        if not unit_name:
+            unit_name = detail.base_unit_name
+        price_line = (
+            f"<div style='font-size:12pt'>السعر: {unit_money_text(unit_price)} ج.م</div>"
+            if unit_price is not None
+            else ""
+        )
+        html = (
+            "<html dir='rtl'><head><meta charset='utf-8'></head>"
+            "<body style='font-family: Arial, sans-serif; text-align: center;'>"
+            f"<div style='font-size:16pt; font-weight:bold'>{html_escape(detail.name_ar)}</div>"
+            f"<div style='font-size:12pt'>الوحدة: {html_escape(unit_name)}</div>"
+            "<div style='font-size:22pt; font-family: Consolas, monospace; "
+            "letter-spacing: 3px; margin: 8px 0;' dir='ltr'>"
+            f"{html_escape(value)}</div>"
+            f"{price_line}"
+            "</body></html>"
+        )
+        if _print_barcode_document(html, self):
+            info(self, "طباعة الباركود", f"تم إرسال الباركود {value} إلى الطابعة")
 
     def _add(self) -> None:
         dialog = ProductDialog(self.container, self)
@@ -884,7 +1150,7 @@ class ProductsPage(BasePage):
         if detail is None:
             warning(self, "إضافة وحدة", "اختر صنفًا أولًا")
             return
-        dialog = UnitDialog(self.container, self)
+        dialog = UnitDialog(self.container, detail.units, self)
         if not dialog.exec():
             return
         if dialog.unit_result is None:
@@ -892,7 +1158,15 @@ class ProductsPage(BasePage):
         _name, data = dialog.unit_result
         ok = attempt(self, lambda: self.container.catalog.add_unit(self.actor, detail.id, data))
         if ok:
+            self._select_product(detail.id)
             self.refresh()
+
+    def _select_product(self, product_id: int) -> None:
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == product_id:
+                select_table_row(self.table, row)
+                return
 
     def _add_barcode(self) -> None:
         detail = self._detail

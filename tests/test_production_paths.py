@@ -365,7 +365,7 @@ def test_windows_acl_grants_users_and_denies_everyone(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     entries = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     assert any(group_sid in entry and "Modify" in entry for entry in entries), entries
-    assert not any("S-1-5-32-545" in entry for entry in entries), entries
+    assert any("S-1-5-32-545" in entry and "Modify" in entry for entry in entries), entries
     assert any("S-1-5-18" in entry and "FullControl" in entry for entry in entries), entries
     assert any("S-1-5-32-544" in entry and "FullControl" in entry for entry in entries), entries
     assert not any("S-1-1-0" in entry for entry in entries), entries

@@ -72,7 +72,7 @@ from pharmadesk.domain.pricing import (
     LineAmounts,
     allocate_proportionally,
     calculate_line,
-    multiply_quantity,
+    convert_to_base_quantity,
     normalize_tax_category,
     prorate_money,
     tax_rate_from_bp,
@@ -696,7 +696,7 @@ class SalesService:
             prepared.append((item, product, unit, tax_category, item_tax_rate_bp, amounts))
 
         for item, product, unit, tax_category, item_tax_rate_bp, amounts in prepared:
-            qty_base = multiply_quantity(item.qty_units, unit.factor_to_base.amount)
+            qty_base = convert_to_base_quantity(item.qty_units, unit.factor_to_base)
             # Expiry is a real-time hard block: it must not depend on how long a
             # shift has been left open, a scheduled job, or a restart.
             business_day = self._clock.today()
@@ -1254,7 +1254,7 @@ class SalesService:
             )
             previously_returned = quantity_from_sum(previous)
             remaining = item.qty_base - previously_returned
-            qty_base = multiply_quantity(requested.qty_units, item.factor.amount)
+            qty_base = convert_to_base_quantity(requested.qty_units, item.factor)
             if qty_base <= Quantity.zero():
                 raise ValidationError("كمية المرتجع يجب أن تكون أكبر من صفر.")
             if qty_base > remaining:
@@ -1808,7 +1808,7 @@ class PosService:
             product_ids = sorted({item.product_id for item in cart.items})
             batches_by_product = self._batches_by_product(session, product_ids)
             for item in cart.items:
-                qty_base = multiply_quantity(item.qty_units, item.factor.amount)
+                qty_base = convert_to_base_quantity(item.qty_units, item.factor)
                 batches = batches_by_product.get(item.product_id, [])
                 candidates = [
                     BatchCandidate(
@@ -1901,7 +1901,7 @@ class PosService:
             product_ids = sorted({item.product_id for item in cart.items})
             batches_by_product = self._batches_by_product(session, product_ids)
             for item in cart.items:
-                qty_base = multiply_quantity(item.qty_units, item.factor.amount)
+                qty_base = convert_to_base_quantity(item.qty_units, item.factor)
                 batches = batches_by_product.get(item.product_id, [])
                 by_id = {batch.id: batch for batch in batches}
                 candidates = [

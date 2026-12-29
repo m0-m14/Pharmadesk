@@ -228,12 +228,16 @@ class WorkspacePaths:
         return resolved
 
     def _ensure_production_acl(self, existed_before: bool) -> None:
-        """Apply the ACL once, or upgrade a legacy ``.acl-v1`` root.
+        """Return early when the installer already prepared the root, else apply ACL.
 
-        A root created before versioned markers carries ``.acl-v1`` even when
-        its ACL still granted ``BUILTIN\\Users`` modify rights.  That legacy
-        marker triggers one non-recursive reapplication of the root ACL; the
-        new versioned marker is written only after ``icacls`` succeeds.
+        The elevated installer creates the data folder, grants Modify to
+        ``BUILTIN\\Users`` and ``PharmaDeskUsers`` and writes ``.acl-v2``.  A
+        normal user has Modify but not ``WRITE_DAC``, so the runtime must skip
+        reapplication when that marker is present.
+
+        A root created before versioned markers carries ``.acl-v1``; that
+        legacy marker triggers one non-recursive reapplication of the root
+        ACL; the new versioned marker is written only after ``icacls`` succeeds.
         """
         from pharmadesk.bootstrap.windows_acl import apply_data_acl
 

@@ -55,7 +55,9 @@ def test_installer_metadata_and_scope() -> None:
 def test_no_elevated_post_install_launch() -> None:
     text = _iss().upper()
     assert "[RUN]" not in text
-    assert "POSTINSTALL" not in text
+    # ssPostInstall is used only for the ACL setup callback, never to launch
+    # the application from the elevated installer.
+    assert "POSTINSTALL" not in text.replace("SSPOSTINSTALL", "")
 
 
 def test_gui_spec_is_windowed_and_includes_receipt_templates() -> None:
@@ -124,3 +126,29 @@ def test_installer_creates_dedicated_pharmadesk_users_group() -> None:
     iss = _iss()
     assert "PharmaDeskUsers" in iss
     assert "localgroup PharmaDeskUsers /add" in iss
+
+
+def test_installer_prepares_data_folder_acl_for_normal_users() -> None:
+    iss = _iss()
+    assert "ForceDirectories(Root)" in iss
+    assert "icacls.exe" in iss
+    assert "/inheritance:r /grant:r" in iss
+    assert "S-1-5-32-545:(OI)(CI)M" in iss
+    assert "PharmaDeskUsers:(OI)(CI)M" in iss
+    assert "S-1-5-32-544:(OI)(CI)F" in iss
+    assert "S-1-5-18:(OI)(CI)F" in iss
+    assert "S-1-1-0" not in iss
+    assert "PreparePharmaDeskDataFolder;" in iss
+    assert "if CurStep = ssPostInstall then" in iss
+    assert "\\.acl-v2'" in iss
+    assert "acl-v2' + #10" in iss
+
+
+def test_installer_never_combines_inheritance_reset_with_recursive_tree() -> None:
+    iss = _iss()
+    assert "/inheritance:r" in iss
+    assert " /T " in iss
+    for line in iss.splitlines():
+        if "/inheritance:r" in line and not line.lstrip().startswith(";"):
+            assert "/T" not in line, line
+        assert not ("/T" in line and "/inheritance:r" in line), line

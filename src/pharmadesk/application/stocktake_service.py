@@ -58,7 +58,7 @@ from pharmadesk.domain.barcode import Barcode, BarcodeError, parse_barcode
 from pharmadesk.domain.clock import Clock, SystemClock
 from pharmadesk.domain.inventory import is_expired
 from pharmadesk.domain.money import Money
-from pharmadesk.domain.pricing import multiply_quantity
+from pharmadesk.domain.pricing import convert_to_base_quantity
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.domain.stocktake import (
     REASON_LABELS,
@@ -414,7 +414,7 @@ class StocktakeService:
                 unit = session.get(ProductUnit, unit_id)
                 if unit is None or unit.product_id != line.product_id:
                     raise ValidationError("وحدة العد لا تنتمي لهذا الصنف")
-                qty_base = multiply_quantity(quantity, unit.factor_to_base.amount)
+                qty_base = convert_to_base_quantity(quantity, unit.factor_to_base)
             return self._count_in_session(
                 session,
                 actor,
