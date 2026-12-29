@@ -363,6 +363,41 @@ class MovementRow:
 
 
 @dataclass(frozen=True, slots=True)
+class OpeningBalanceResult:
+    batch_id: int
+    movement_id: int
+    product_id: int
+    product_name: str
+    batch_no: str
+    expiry_date: str
+    quantity: Quantity
+    unit_cost: Money
+    cost_wac: Money
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningBalanceImportRow:
+    row_no: int
+    status: str
+    identifier: str
+    product_id: int | None = None
+    product_name: str = ""
+    batch_no: str = ""
+    expiry_date: str = ""
+    qty: str = ""
+    cost: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OpeningBalancePreview:
+    rows: tuple[OpeningBalanceImportRow, ...]
+    valid_count: int
+    error_count: int
+    created_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class SaleRow:
     id: int
     doc_no: str

@@ -4,14 +4,23 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from pharmadesk.application.audit import write_audit
 from pharmadesk.application.clock_guard import ClockGuard
-from pharmadesk.application.dto import BatchRow, MovementRow
-from pharmadesk.application.errors import NotFoundError, ValidationError
+from pharmadesk.application.dto import (
+    BatchRow,
+    MovementRow,
+    OpeningBalanceImportRow,
+    OpeningBalancePreview,
+    OpeningBalanceResult,
+)
+from pharmadesk.application.errors import ConflictError, NotFoundError, ValidationError
+from pharmadesk.application.ids import new_uid
+from pharmadesk.application.opening_balance import OpeningEntry, validate_opening_file
 from pharmadesk.application.permissions import (
     INVENTORY_ADJUST,
     INVENTORY_READ,
@@ -27,6 +36,7 @@ from pharmadesk.domain.clock import Clock, SystemClock
 from pharmadesk.domain.inventory import BatchCandidate, is_expired
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
+from pharmadesk.domain.text import compact_text, parse_date_text
 from pharmadesk.domain.wac import wac_after_addition, wac_after_decrement
 from pharmadesk.infrastructure.persistence.models import (
     Batch,
@@ -35,7 +45,7 @@ from pharmadesk.infrastructure.persistence.models import (
     Supplier,
     User,
 )
-from pharmadesk.infrastructure.persistence.session import Database
+from pharmadesk.infrastructure.persistence.session import Database, utc_now_iso
 
 
 def days_to_expiry(expiry_text: str | None, today: str) -> int | None:
@@ -54,6 +64,28 @@ def _row_expired(batch: Batch, today: str) -> bool:
         return is_expired(date.fromisoformat(batch.expiry_date), date.fromisoformat(today))
     except ValueError:
         return False
+
+
+def _opening_row(entry: OpeningEntry, *, status: str | None = None) -> OpeningBalanceImportRow:
+    if status is None:
+        if not entry.error:
+            status = "valid"
+        elif "مكررة" in entry.error or "بالفعل" in entry.error:
+            status = "duplicate"
+        else:
+            status = "error"
+    return OpeningBalanceImportRow(
+        row_no=entry.row_no,
+        status=status,
+        identifier=entry.identifier,
+        product_id=entry.product_id,
+        product_name=entry.product_name,
+        batch_no=entry.batch_no,
+        expiry_date=entry.expiry_date,
+        qty=entry.qty_text,
+        cost=entry.cost_text,
+        message=entry.error,
+    )
 
 
 class InventoryService:
@@ -229,6 +261,237 @@ class InventoryService:
                 reason=reason,
             )
             return movement.id
+
+    def create_opening_batch(
+        self,
+        actor: Actor,
+        *,
+        product_id: int,
+        batch_no: str,
+        expiry_date: str,
+        quantity: Quantity,
+        unit_cost: Money,
+        note: str = "",
+    ) -> OpeningBalanceResult:
+        """Create a batch with opening stock without a purchase invoice.
+
+        Only ``INVENTORY_ADJUST`` is required: staff onboarding an existing
+        pharmacy must be able to record the physical opening stock and its
+        cost.  No supplier ledger, purchase document or cash movement is
+        touched; only the batch, product balance/WAC, movement and audit log.
+        """
+        require(actor, INVENTORY_ADJUST)
+        cleaned_batch = compact_text(batch_no)
+        if not cleaned_batch:
+            raise ValidationError("رقم التشغيلة مطلوب")
+        if len(cleaned_batch) > 80:
+            raise ValidationError("رقم التشغيلة أطول من 80 حرفًا")
+        if quantity <= Quantity.zero():
+            raise ValidationError("الكمية يجب أن تكون أكبر من صفر")
+        if unit_cost < Money.zero():
+            raise ValidationError("التكلفة لا تكون سالبة")
+        cleaned_note = compact_text(note)[:500]
+        with self._db.write_transaction() as session:
+            today = self._clock.today()
+            expiry_iso = self._validated_expiry(expiry_date, today)
+            self._check_clock(session, actor, "inventory.opening_balance")
+            reason = "رصيد أول المدة" + (f" — {cleaned_note}" if cleaned_note else "")
+            batch, product, movement = self._post_opening_batch(
+                session,
+                actor,
+                product_id=product_id,
+                batch_no=cleaned_batch,
+                expiry_date=expiry_iso,
+                quantity=quantity,
+                unit_cost=unit_cost,
+                today=today,
+                reason=reason,
+            )
+            return OpeningBalanceResult(
+                batch_id=batch.id,
+                movement_id=movement.id,
+                product_id=product.id,
+                product_name=product.name_ar,
+                batch_no=batch.batch_no,
+                expiry_date=expiry_iso,
+                quantity=quantity,
+                unit_cost=unit_cost,
+                cost_wac=product.cost_wac,
+            )
+
+    def preview_opening_balance_file(
+        self, actor: Actor, *, path: Path
+    ) -> OpeningBalancePreview:
+        """Validate an opening-balance CSV/XLSX without posting anything."""
+        require(actor, INVENTORY_ADJUST)
+        target = Path(path)
+        with self._db.read() as session:
+            entries = validate_opening_file(session, target, today=self._clock.today())
+        rows = tuple(_opening_row(entry) for entry in entries)
+        valid_count = sum(1 for row in rows if row.status == "valid")
+        return OpeningBalancePreview(
+            rows=rows,
+            valid_count=valid_count,
+            error_count=len(rows) - valid_count,
+            created_count=0,
+        )
+
+    def import_opening_balance_file(
+        self, actor: Actor, *, path: Path
+    ) -> OpeningBalancePreview:
+        """Post every error-free row of an opening-balance file atomically."""
+        require(actor, INVENTORY_ADJUST)
+        target = Path(path)
+        with self._db.write_transaction() as session:
+            today = self._clock.today()
+            entries = validate_opening_file(session, target, today=today)
+            valid_entries = [
+                entry
+                for entry in entries
+                if not entry.error
+                and entry.product_id is not None
+                and entry.quantity is not None
+                and entry.unit_cost is not None
+            ]
+            if valid_entries:
+                self._check_clock(session, actor, "inventory.opening_balance")
+            rows: list[OpeningBalanceImportRow] = []
+            created = 0
+            for entry in entries:
+                if (
+                    entry.error
+                    or entry.product_id is None
+                    or entry.quantity is None
+                    or entry.unit_cost is None
+                ):
+                    rows.append(_opening_row(entry))
+                    continue
+                reason = f"رصيد أول المدة — استيراد من {target.name}"
+                if entry.note:
+                    reason = f"{reason} — {entry.note}"
+                self._post_opening_batch(
+                    session,
+                    actor,
+                    product_id=entry.product_id,
+                    batch_no=entry.batch_no,
+                    expiry_date=entry.expiry_date,
+                    quantity=entry.quantity,
+                    unit_cost=entry.unit_cost,
+                    today=today,
+                    reason=reason,
+                )
+                created += 1
+                rows.append(_opening_row(entry, status="created"))
+            error_count = sum(1 for row in rows if row.status in {"error", "duplicate"})
+            return OpeningBalancePreview(
+                rows=tuple(rows),
+                valid_count=created,
+                error_count=error_count,
+                created_count=created,
+            )
+
+    @staticmethod
+    def _validated_expiry(expiry_date: str, today: date) -> str:
+        try:
+            parsed = parse_date_text(expiry_date)
+        except ValueError as exc:
+            raise ValidationError(f"تاريخ الصلاحية غير صالح: {exc}") from exc
+        if parsed < today:
+            raise ValidationError(f"تاريخ الصلاحية {parsed.isoformat()} منتهٍ")
+        return parsed.isoformat()
+
+    def _post_opening_batch(
+        self,
+        session: Session,
+        actor: Actor,
+        *,
+        product_id: int,
+        batch_no: str,
+        expiry_date: str,
+        quantity: Quantity,
+        unit_cost: Money,
+        today: date,
+        reason: str,
+    ) -> tuple[Batch, Product, StockMovement]:
+        product = session.get(Product, product_id)
+        if product is None:
+            raise NotFoundError("الصنف غير موجود")
+        if not product.is_active:
+            raise ValidationError(f"الصنف «{product.name_ar}» غير نشط")
+        duplicate_id = session.scalar(
+            select(Batch.id).where(
+                Batch.product_id == product.id,
+                Batch.batch_no == batch_no,
+                Batch.expiry_date == expiry_date,
+            )
+        )
+        if duplicate_id is not None:
+            raise ConflictError("توجد تشغيلة بنفس الرقم وتاريخ الصلاحية لهذا الصنف بالفعل")
+        now = utc_now_iso()
+        batch = Batch(
+            uid=new_uid(),
+            product_id=product.id,
+            batch_no=batch_no,
+            expiry_date=expiry_date,
+            received_at=now,
+            supplier_id=None,
+            purchase_item_id=None,
+            unit_cost_base=unit_cost,
+            qty_received_base=Quantity.zero(),
+            qty_on_hand_base=Quantity.zero(),
+            status="active",
+            location="",
+            created_at=now,
+        )
+        session.add(batch)
+        session.flush()
+        change = wac_after_addition(
+            qty_before=product.on_hand_base,
+            wac_before=product.cost_wac,
+            added_qty=quantity,
+            unit_cost=unit_cost,
+        )
+        before = {
+            "product_qty": str(change.qty_before),
+            "cost_wac": str(change.wac_before),
+        }
+        movement = apply_stock_delta(
+            session,
+            product=product,
+            batch=batch,
+            delta=quantity,
+            movement_type="import_opening",
+            actor_id=actor.user_id,
+            business_date=today.isoformat(),
+            ref_type="opening_balance",
+            ref_id=batch.id,
+            reason=reason,
+            unit_cost=unit_cost,
+        )
+        product.cost_wac = change.wac_after
+        write_audit(
+            session,
+            actor=actor,
+            action="inventory.opening_balance",
+            entity_type="batch",
+            entity_uid=batch.uid,
+            before=before,
+            after={
+                "product_id": product.id,
+                "product_name": product.name_ar,
+                "batch_id": batch.id,
+                "batch_no": batch.batch_no,
+                "expiry_date": expiry_date,
+                "qty_on_hand": str(batch.qty_on_hand_base),
+                "product_qty": str(product.on_hand_base),
+                "cost_wac": str(product.cost_wac),
+                "unit_cost": str(unit_cost),
+                "movement_id": movement.id,
+                "wac": wac_audit_entry(change, product_id=product.id),
+            },
+            reason=reason,
+        )
+        return batch, product, movement
 
     def write_off(self, actor: Actor, *, batch_id: int, reason: str, approver: str) -> int:
         require(actor, INVENTORY_WRITEOFF)

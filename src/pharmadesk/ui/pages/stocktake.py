@@ -42,6 +42,7 @@ from pharmadesk.application.dto import (
 )
 from pharmadesk.application.permissions import (
     CATALOGUE_READ,
+    INVENTORY_ADJUST,
     INVENTORY_STOCKTAKE,
     INVENTORY_STOCKTAKE_CANCEL,
     INVENTORY_STOCKTAKE_POST,
@@ -62,6 +63,7 @@ from pharmadesk.domain.quantity import Quantity
 from pharmadesk.domain.stocktake import reason_label
 from pharmadesk.ui.formatting import money_text, qty_text
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.pages.inventory import OpeningBatchDialog, OpeningImportDialog
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -285,6 +287,12 @@ class StocktakePage(BasePage):
             "الجرد الفعلي",
             "لقطة مخزون مجمّدة، عد أعمى، مراجعة فروق، ثم ترحيل واحد لا يقبل التجزئة",
         )
+        self.opening_button = primary_button("إضافة رصيد أول المدة / تشغيلة جديدة")
+        self.opening_button.clicked.connect(self._opening_batch)
+        header.add_action(self.opening_button)
+        self.opening_import_button = ghost_button("استيراد رصيد أول المدة")
+        self.opening_import_button.clicked.connect(self._import_opening)
+        header.add_action(self.opening_import_button)
         self.new_button = primary_button("جرد جديد")
         self.new_button.clicked.connect(self._create_session)
         header.add_action(self.new_button)
@@ -537,12 +545,37 @@ class StocktakePage(BasePage):
     # ------------------------------------------------------------------ data
     def refresh(self) -> None:
         self._load_scope_names()
+        can_open_stock = self.actor.can(INVENTORY_ADJUST)
+        self.opening_button.setVisible(can_open_stock)
+        self.opening_button.setEnabled(can_open_stock)
+        self.opening_import_button.setVisible(can_open_stock)
+        self.opening_import_button.setEnabled(can_open_stock)
         self.new_button.setVisible(self.actor.can(INVENTORY_STOCKTAKE))
         self.new_button.setEnabled(self.actor.can(INVENTORY_STOCKTAKE))
         self._load_sessions()
         self.tabs.setTabVisible(self.review_tab_index, self.actor.can(INVENTORY_STOCKTAKE_POST))
         if self._session_id is not None:
             self._load_detail(self._session_id)
+
+    def _opening_batch(self) -> None:
+        dialog = OpeningBatchDialog(self.container, self)
+        if dialog.exec() and dialog.created is not None:
+            result = dialog.created
+            self.refresh()
+            self.notify(
+                f"تم تسجيل رصيد أول المدة: {result.product_name} — "
+                f"تشغيلة {result.batch_no} ({qty_text(result.quantity)})."
+            )
+
+    def _import_opening(self) -> None:
+        dialog = OpeningImportDialog(self.container, self)
+        if dialog.exec() and dialog.imported is not None:
+            result = dialog.imported
+            self.refresh()
+            message = f"تم استيراد {result.created_count} تشغيلة رصيد أول المدة."
+            if result.error_count:
+                message += f" تم تجاهل {result.error_count} صف بها أخطاء أو تكرار."
+            self.notify(message)
 
     def focus_on(self, payload: object) -> None:
         if isinstance(payload, int):
@@ -1208,7 +1241,8 @@ class StocktakePage(BasePage):
             warning(
                 self,
                 "لا توجد تشغيلات",
-                "لا توجد تشغيلات بها رصيد في النطاق المحدد. اختر نطاقًا آخر.",
+                "لا توجد تشغيلات بها رصيد في النطاق المحدد. "
+                "أضف رصيد أول المدة أو اختر نطاقًا آخر.",
             )
             return
         if not confirm(

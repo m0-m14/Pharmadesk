@@ -83,6 +83,7 @@ class ProductPickerDialog(FormDialog):
         super().__init__(title, parent)
         self.container = container
         self.selected_product_id: int | None = None
+        self.selected_product_name: str = ""
         self.selected_unit_id: int | None = None
         self.selected_quantity: Quantity = Quantity("1")
         self._rows: list[ProductRow] = []
@@ -207,6 +208,7 @@ class ProductPickerDialog(FormDialog):
             return
         unit_id = self.unit_combo.currentData()
         self.selected_product_id = product_id
+        self.selected_product_name = self._rows[row].name_ar
         self.selected_unit_id = int(unit_id) if unit_id is not None else None
         self.selected_quantity = quantity
         self.accept()

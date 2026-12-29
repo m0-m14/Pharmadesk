@@ -98,6 +98,24 @@ def ledger_entry_text(entry_type: str) -> str:
     }.get(entry_type, entry_type)
 
 
+def movement_type_text(movement_type: str) -> str:
+    return {
+        "import_opening": "رصيد أول المدة",
+        "adjustment": "تسوية مخزون",
+        "expiry_writeoff": "إعدام صلاحية",
+        "shortage_settlement": "تسوية عجز",
+        "purchase": "شراء",
+        "purchase_return": "مرتجع شراء",
+        "purchase_return_reversal": "عكس مرتجع شراء",
+        "sale": "بيع",
+        "sale_void": "إلغاء فاتورة بيع",
+        "sale_return": "مرتجع بيع",
+        "sale_return_reversal": "عكس مرتجع بيع",
+        "stocktake_gain": "زيادة جرد",
+        "stocktake_loss": "عجز جرد",
+    }.get(movement_type, movement_type)
+
+
 def priority_text(priority: str) -> str:
     return {
         "out": "نافد",
@@ -151,6 +169,7 @@ __all__ = [
     "direction_text",
     "ledger_entry_text",
     "money_text",
+    "movement_type_text",
     "payment_text",
     "percent_text",
     "priority_text",

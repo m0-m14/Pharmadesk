@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -14,7 +18,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pharmadesk.application.dto import BatchRow, MovementRow
+from pharmadesk.application.dto import (
+    BatchRow,
+    MovementRow,
+    OpeningBalancePreview,
+    OpeningBalanceResult,
+)
 from pharmadesk.application.permissions import (
     INVENTORY_ADJUST,
     INVENTORY_WRITEOFF,
@@ -24,11 +33,20 @@ from pharmadesk.application.permissions import (
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
-from pharmadesk.ui.formatting import money_text, qty_text, status_text, unit_money_text
+from pharmadesk.ui.formatting import (
+    money_text,
+    movement_type_text,
+    parse_money,
+    parse_quantity,
+    qty_text,
+    status_text,
+    unit_money_text,
+)
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
+    IsoDateEdit,
     PageHeader,
     SectionTitle,
     attempt,
@@ -121,6 +139,261 @@ class AdjustDialog(FormDialog):
             self.accept()
 
 
+class OpeningBatchDialog(FormDialog):
+    """Create an opening-stock batch directly, without a purchase invoice."""
+
+    def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
+        super().__init__("إضافة رصيد أول المدة / تشغيلة جديدة", parent)
+        self.container = container
+        self.selected_product_id: int | None = None
+        self.created: OpeningBalanceResult | None = None
+        self.resize(560, 460)
+
+        form = QFormLayout()
+        self.product_label = QLabel("لم يتم اختيار صنف")
+        self.product_label.setWordWrap(True)
+        self.pick_button = ghost_button("اختيار صنف")
+        self.pick_button.clicked.connect(self._pick_product)
+        product_row = QHBoxLayout()
+        product_row.addWidget(self.product_label, 1)
+        product_row.addWidget(self.pick_button)
+        form.addRow("الصنف", product_row)
+        self.quantity = QLineEdit()
+        self.quantity.setPlaceholderText("الكمية بوحدة الصنف الأساسية (مثال: 100)")
+        form.addRow("الكمية", self.quantity)
+        self.expiry = IsoDateEdit()
+        self.expiry.set_iso(QDate.currentDate().addYears(1).toString("yyyy-MM-dd"))
+        form.addRow("تاريخ الصلاحية", self.expiry)
+        self.batch_no = QLineEdit()
+        self.batch_no.setPlaceholderText("رقم التشغيلة كما هو على العبوة")
+        form.addRow("رقم التشغيلة", self.batch_no)
+        self.unit_cost = QLineEdit()
+        self.unit_cost.setPlaceholderText("تكلفة وحدة الصنف الأساسية")
+        form.addRow("تكلفة الوحدة", self.unit_cost)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("ملاحظة اختيارية للتدقيق")
+        form.addRow("ملاحظات", self.note)
+        hint = QLabel(
+            "تُسجَّل التشغيلة كحركة «رصيد أول المدة» وتحدّث رصيد الصنف ومتوسط التكلفة فقط؛ "
+            "لا تُنشئ فاتورة شراء ولا تؤثر على حساب المورد أو الخزينة."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("Muted")
+        form.addRow(hint)
+        self.form_host.addLayout(form)
+        self.quantity.setFocus()
+
+    def _pick_product(self) -> None:
+        from pharmadesk.ui.pages.pos import ProductPickerDialog
+
+        picker = ProductPickerDialog(
+            self.container,
+            parent=self,
+            title="اختيار صنف لرصيد أول المدة",
+        )
+        if picker.exec() and picker.selected_product_id is not None:
+            self.selected_product_id = picker.selected_product_id
+            self.product_label.setText(
+                picker.selected_product_name or f"صنف #{self.selected_product_id}"
+            )
+
+    def on_accept(self) -> None:
+        if self.selected_product_id is None:
+            warning(self, "رصيد أول المدة", "اختر الصنف أولًا.")
+            return
+        try:
+            quantity = parse_quantity(self.quantity.text())
+        except Exception as exc:
+            warning(self, "رصيد أول المدة", str(exc))
+            self.quantity.setFocus()
+            return
+        if quantity <= Quantity.zero():
+            warning(self, "رصيد أول المدة", "أدخل كمية أكبر من صفر.")
+            self.quantity.setFocus()
+            return
+        if not self.unit_cost.text().strip():
+            warning(self, "رصيد أول المدة", "أدخل تكلفة الوحدة (أو 0 إن كانت مجانية).")
+            self.unit_cost.setFocus()
+            return
+        try:
+            unit_cost = parse_money(self.unit_cost.text())
+        except Exception as exc:
+            warning(self, "رصيد أول المدة", str(exc))
+            self.unit_cost.setFocus()
+            return
+        if unit_cost < Money.zero():
+            warning(self, "رصيد أول المدة", "التكلفة لا تكون سالبة.")
+            self.unit_cost.setFocus()
+            return
+        ok, result = attempt_value(
+            self,
+            lambda: self.container.inventory.create_opening_batch(
+                self.container.require_actor(),
+                product_id=self.selected_product_id or 0,
+                batch_no=self.batch_no.text(),
+                expiry_date=self.expiry.iso(),
+                quantity=quantity,
+                unit_cost=unit_cost,
+                note=self.note.text(),
+            ),
+        )
+        if not ok or result is None:
+            return
+        self.created = result
+        self.accept()
+
+
+class OpeningImportDialog(FormDialog):
+    """Preview and post opening-stock rows from a CSV/XLSX file."""
+
+    def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
+        super().__init__("استيراد أرصدة أول المدة", parent)
+        self.container = container
+        self.imported: OpeningBalancePreview | None = None
+        self._path: Path | None = None
+        self.preview_data: OpeningBalancePreview | None = None
+        self.resize(980, 620)
+
+        intro = QLabel(
+            "اختر ملف Excel (.xlsx) أو CSV يحتوي على الأعمدة: الباركود أو كود الصنف، الكمية، "
+            "تاريخ الصلاحية، رقم التشغيلة، التكلفة (وعمود ملاحظات اختياري). "
+            "تُعرض معاينة بالصفوف الصالحة والأخطاء والتكرار قبل الترحيل، ولا تُرحّل إلا "
+            "الصفوف الصالحة كرصيد أول المدة دون فواتير شراء أو تأثير على الموردين والخزينة."
+        )
+        intro.setWordWrap(True)
+        self.form_host.addWidget(intro)
+
+        file_row = QHBoxLayout()
+        self.path = QLineEdit()
+        self.path.setPlaceholderText("مسار ملف Excel أو CSV")
+        self.browse_button = ghost_button("اختيار ملف")
+        self.browse_button.clicked.connect(self._choose_file)
+        self.preview_button = primary_button("معاينة")
+        self.preview_button.clicked.connect(self._preview)
+        file_row.addWidget(self.path, 1)
+        file_row.addWidget(self.browse_button)
+        file_row.addWidget(self.preview_button)
+        self.form_host.addLayout(file_row)
+
+        self.summary = QLabel("اختر ملفًا ثم اضغط «معاينة».")
+        self.summary.setWordWrap(True)
+        self.summary.setObjectName("Muted")
+        self.form_host.addWidget(self.summary)
+
+        self.table = QTableWidget()
+        self.table.setMinimumHeight(260)
+        configure_table(
+            self.table,
+            [
+                "الصف",
+                "الكود / الباركود",
+                "الصنف",
+                "التشغيلة",
+                "الصلاحية",
+                "الكمية",
+                "التكلفة",
+                "الحالة",
+                "الرسالة",
+            ],
+            stretch=(2, 8),
+        )
+        self.form_host.addWidget(self.table, 1)
+        ok_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_button.setText("استيراد الصفوف الصالحة")
+        ok_button.setEnabled(False)
+
+    def _choose_file(self) -> None:
+        filename, _selected = QFileDialog.getOpenFileName(
+            self,
+            "اختيار ملف أرصدة أول المدة",
+            "",
+            "ملفات Excel أو CSV (*.xlsx *.csv);;كل الملفات (*)",
+        )
+        if filename:
+            self.path.setText(filename)
+            self._preview()
+
+    def _preview(self) -> None:
+        raw_path = self.path.text().strip()
+        if not raw_path:
+            warning(self, "استيراد أرصدة أول المدة", "اختر ملف Excel أو CSV أولًا.")
+            return
+        target = Path(raw_path)
+        if not target.is_file():
+            warning(self, "استيراد أرصدة أول المدة", "ملف الاستيراد غير موجود.")
+            return
+        ok, preview = attempt_value(
+            self,
+            lambda: self.container.inventory.preview_opening_balance_file(
+                self.container.require_actor(), path=target
+            ),
+        )
+        if not ok or preview is None:
+            self.preview_data = None
+            self._path = None
+            self._set_ok_enabled(False)
+            return
+        self._path = target
+        self.preview_data = preview
+        self._render_rows(preview)
+        self.summary.setText(
+            f"صفوف صالحة للاستيراد: {preview.valid_count} — "
+            f"صفوف بها أخطاء أو تكرار: {preview.error_count}. "
+            "لن تُرحّل الصفوف غير الصالحة."
+        )
+        self._set_ok_enabled(preview.valid_count > 0, preview.valid_count)
+
+    def _render_rows(self, preview: OpeningBalancePreview) -> None:
+        fill_table(
+            self.table,
+            [
+                [
+                    str(row.row_no),
+                    row.identifier,
+                    row.product_name or "—",
+                    row.batch_no or "—",
+                    row.expiry_date or "—",
+                    row.qty or "—",
+                    row.cost or "—",
+                    status_text(row.status),
+                    row.message or "—",
+                ]
+                for row in preview.rows
+            ],
+        )
+
+    def _set_ok_enabled(self, enabled: bool, valid_count: int = 0) -> None:
+        ok_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_button.setEnabled(enabled)
+        if enabled:
+            ok_button.setText(f"استيراد الصفوف الصالحة ({valid_count})")
+        else:
+            ok_button.setText("استيراد الصفوف الصالحة")
+
+    def on_accept(self) -> None:
+        if self._path is None or self.preview_data is None:
+            warning(self, "استيراد أرصدة أول المدة", "اعرض معاينة الملف أولًا.")
+            return
+        path = self._path
+        ok, result = attempt_value(
+            self,
+            lambda: self.container.inventory.import_opening_balance_file(
+                self.container.require_actor(), path=path
+            ),
+        )
+        if not ok or result is None:
+            return
+        self.preview_data = result
+        self._render_rows(result)
+        if result.created_count == 0:
+            self.summary.setText("لم تُرحّل أي تشغيلة؛ راجع الأخطاء الظاهرة في الجدول.")
+            self._set_ok_enabled(False)
+            warning(self, "استيراد أرصدة أول المدة", "لم تُرحّل أي تشغيلة صالحة.")
+            return
+        self.imported = result
+        self.accept()
+
+
 class WriteOffDialog(FormDialog):
     def __init__(
         self,
@@ -183,7 +456,7 @@ def _movement_rows(rows: list[MovementRow]) -> list[list[str]]:
             row.product_name,
             row.batch_no,
             qty_text(row.qty_delta),
-            row.movement_type,
+            movement_type_text(row.movement_type),
             row.reference,
             row.reason,
             row.user_name,
@@ -197,6 +470,10 @@ class InventoryPage(BasePage):
         super().__init__(container, parent)
         self._rows: list[BatchRow] = []
         header = PageHeader("المخزون والتشغيلات", "الصلاحيات والتسويات والإعدام وحركات المخزون")
+        self.opening_button = primary_button("إضافة رصيد أول المدة / تشغيلة جديدة")
+        self.opening_button.clicked.connect(self._opening_batch)
+        self.import_opening_button = ghost_button("استيراد رصيد أول المدة")
+        self.import_opening_button.clicked.connect(self._import_opening)
         self.adjust_button = primary_button("تسوية رصيد")
         self.adjust_button.clicked.connect(self._adjust)
         self.writeoff_button = danger_button("إعدام تشغيلة")
@@ -208,6 +485,8 @@ class InventoryPage(BasePage):
         self.integrity_button = ghost_button("فحص الاتساق")
         self.integrity_button.clicked.connect(self._integrity)
         for button in (
+            self.opening_button,
+            self.import_opening_button,
             self.adjust_button,
             self.writeoff_button,
             self.quarantine_button,
@@ -264,6 +543,8 @@ class InventoryPage(BasePage):
         self.root.addWidget(card, 1)
 
         can_adjust = self.actor.can(INVENTORY_ADJUST)
+        self.opening_button.setVisible(can_adjust)
+        self.import_opening_button.setVisible(can_adjust)
         self.adjust_button.setVisible(can_adjust)
         self.writeoff_button.setVisible(self.actor.can(INVENTORY_WRITEOFF))
         self.quarantine_button.setVisible(self.actor.can(INVENTORY_WRITEOFF))
@@ -316,6 +597,26 @@ class InventoryPage(BasePage):
             return None
         return next((item for item in self._rows if item.id == batch_id), None)
 
+    def _opening_batch(self) -> None:
+        dialog = OpeningBatchDialog(self.container, self)
+        if dialog.exec() and dialog.created is not None:
+            result = dialog.created
+            self.refresh()
+            self.notify(
+                f"تم تسجيل رصيد أول المدة: {result.product_name} — "
+                f"تشغيلة {result.batch_no} ({qty_text(result.quantity)})."
+            )
+
+    def _import_opening(self) -> None:
+        dialog = OpeningImportDialog(self.container, self)
+        if dialog.exec() and dialog.imported is not None:
+            result = dialog.imported
+            self.refresh()
+            message = f"تم استيراد {result.created_count} تشغيلة رصيد أول المدة."
+            if result.error_count:
+                message += f" تم تجاهل {result.error_count} صف بها أخطاء أو تكرار."
+            self.notify(message)
+
     def _adjust(self) -> None:
         batch = self._selected()
         if batch is not None and AdjustDialog(self.container, batch, self).exec():
@@ -360,4 +661,4 @@ class InventoryPage(BasePage):
             warning(self, "فحص الاتساق", message)
 
 
-__all__ = ["InventoryPage"]
+__all__ = ["InventoryPage", "OpeningBatchDialog", "OpeningImportDialog"]
