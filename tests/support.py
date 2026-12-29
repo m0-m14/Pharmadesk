@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
+import zipfile
+from pathlib import Path
 
 from pharmadesk.application.catalog_keys import CatalogKeyring
 from pharmadesk.application.catalog_package import sign_package
 from pharmadesk.application.dto import ProductInput, PurchaseLineInput, UnitInput
 from pharmadesk.application.permissions import Actor
+from pharmadesk.application.update_keys import UpdateKeyring
+from pharmadesk.application.update_package import sign_manifest
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain import ed25519
+from pharmadesk.domain.app_update import (
+    UPDATE_MANIFEST_NAME,
+    AppUpdateManifest,
+    UpdateFileEntry,
+    manifest_to_payload,
+)
 from pharmadesk.domain.barcode import ean13_check_digit
 from pharmadesk.domain.catalog_package import (
     CatalogDrug,
@@ -477,3 +488,92 @@ def signed_catalog_package(
     seed: bytes = CATALOG_SEED,
 ) -> bytes:
     return sign_package(package or catalog_package(), key_id=key_id, seed=seed)
+
+
+# --------------------------------------------------------------- app updates
+UPDATE_KEY_ID = "update-2026"
+UPDATE_SEED = bytes(range(101, 133))
+UPDATE_PUBLIC_KEY = ed25519.public_key_from_seed(UPDATE_SEED)
+DEFAULT_UPDATE_FILES: dict[str, bytes] = {
+    "PharmaDesk.exe": b"MZ-pharmadesk-new-version",
+    "PharmaDeskUpdater.exe": b"MZ-pharmadesk-updater-helper",
+    "_internal/app/data.txt": b"new application payload",
+}
+
+
+def update_keyring(extra: dict[str, str | bytes] | None = None) -> UpdateKeyring:
+    keys: dict[str, str | bytes] = {UPDATE_KEY_ID: UPDATE_PUBLIC_KEY}
+    if extra:
+        keys.update(extra)
+    return UpdateKeyring.from_mapping(keys)
+
+
+def update_manifest_bytes(
+    files: dict[str, bytes] | None = None,
+    *,
+    version: str = "0.2.0",
+    release_date: str = "2026-12-29",
+    release_notes: str = "إصلاحات وتحسينات للإصدار الجديد",
+    key_id: str = UPDATE_KEY_ID,
+    seed: bytes = UPDATE_SEED,
+) -> bytes:
+    """Return signed manifest bytes for ``files`` (defaults to test executables)."""
+    active = dict(DEFAULT_UPDATE_FILES if files is None else files)
+    manifest = AppUpdateManifest(
+        version=version,
+        release_date=release_date,
+        release_notes=release_notes,
+        files=tuple(
+            UpdateFileEntry(
+                path=path,
+                sha256=hashlib.sha256(data).hexdigest(),
+                size=len(data),
+            )
+            for path, data in sorted(active.items())
+        ),
+    )
+    # Round-trip through manifest_to_payload so the helper signs canonical data.
+    manifest_to_payload(manifest)
+    return sign_manifest(manifest, key_id=key_id, seed=seed)
+
+
+def write_update_zip(path: Path, entries: list[tuple[str, bytes]]) -> Path:
+    """Write a raw ZIP archive from ``(arcname, data)`` entries."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries:
+            archive.writestr(name, data)
+    return path
+
+
+def signed_update_package(
+    path: Path,
+    *,
+    files: dict[str, bytes] | None = None,
+    version: str = "0.2.0",
+    release_date: str = "2026-12-29",
+    release_notes: str = "إصلاحات وتحسينات للإصدار الجديد",
+    key_id: str = UPDATE_KEY_ID,
+    seed: bytes = UPDATE_SEED,
+    manifest_bytes: bytes | None = None,
+    omit: tuple[str, ...] = (),
+    extra_entries: tuple[tuple[str, bytes], ...] = (),
+) -> Path:
+    """Build a complete signed update ZIP (or a deliberately malformed variant)."""
+    active = dict(DEFAULT_UPDATE_FILES if files is None else files)
+    manifest = manifest_bytes
+    if manifest is None:
+        manifest = update_manifest_bytes(
+            active,
+            version=version,
+            release_date=release_date,
+            release_notes=release_notes,
+            key_id=key_id,
+            seed=seed,
+        )
+    entries: list[tuple[str, bytes]] = [(UPDATE_MANIFEST_NAME, manifest)]
+    entries.extend(
+        (name, data) for name, data in active.items() if name not in omit
+    )
+    entries.extend(extra_entries)
+    return write_update_zip(path, entries)

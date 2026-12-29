@@ -152,3 +152,98 @@ def test_installer_never_combines_inheritance_reset_with_recursive_tree() -> Non
         if "/inheritance:r" in line and not line.lstrip().startswith(";"):
             assert "/T" not in line, line
         assert not ("/T" in line and "/inheritance:r" in line), line
+
+
+def test_update_helper_spec_is_windowed_one_file_without_qt_or_database() -> None:
+    text = _spec("updater.spec")
+    assert "console=False" in text
+    assert 'name="PharmaDeskUpdater"' in text
+    assert "COLLECT(" not in text
+    assert 'ENTRY = ROOT / "packaging" / "updater_entry.py"' in text
+    assert 'VERSION_FILE = ROOT / "packaging" / "file_version_info_updater.txt"' in text
+    assert "version=str(VERSION_FILE)" in text
+    for module in ("PySide6", "shiboken6", "sqlalchemy", "alembic"):
+        assert f'"{module}"' in text, module
+
+    entry = _spec("updater_entry.py")
+    assert "from pharmadesk.updater.cli import main" in entry
+    assert "raise SystemExit(main())" in entry
+
+    info = _spec("file_version_info_updater.txt")
+    assert "StringStruct('OriginalFilename', 'PharmaDeskUpdater.exe')" in info
+    assert "StringStruct('InternalName', 'PharmaDeskUpdater')" in info
+    assert "StringStruct('FileDescription', 'PharmaDesk update helper')" in info
+    assert "StringStruct('ProductName', 'MS PharmaDesk')" in info
+    assert "PharmaDesk - Arabic pharmacy management" not in info
+
+
+def test_build_script_compiles_and_manifests_the_update_helper() -> None:
+    build = _spec("build.ps1")
+    assert '$specUpdater = Join-Path $PSScriptRoot "updater.spec"' in build
+    assert "foreach ($file in @($specGui, $specUpdater, $specAcceptance, $iss))" in build
+    assert "compiling PharmaDeskUpdater.exe" in build
+    assert '--distpath (Join-Path $dist "PharmaDesk")' in build
+    assert '$updaterExe = Join-Path $dist "PharmaDesk\\PharmaDeskUpdater.exe"' in build
+    assert "if (-not (Test-Path -LiteralPath $updaterExe))" in build
+    assert '"updater": {' in build
+    assert '"single_file": True' in build
+    assert "PharmaDeskUpdater.exe" in build
+
+
+def test_readme_documents_signed_manual_zip_update_workflow() -> None:
+    readme = (PACKAGING / "README-INSTALL.md").read_text(encoding="utf-8")
+    assert "## 6.1 التحديث اليدوي الآمن عبر ملف ZIP" in readme
+    for fragment in (
+        "owner-tools/update_builder/",
+        "PharmaDesk-Update-<الإصدار>.zip",
+        "update-manifest.json",
+        "%PROGRAMDATA%\\PharmaDesk",
+        "تحديث البرنامج من ملف ZIP",
+        "قبل التأكيد",
+        "Ed25519",
+        "SHA-256",
+        "pre-update-<الإصدار>-<الوقت>.db",
+        "PharmaDeskUpdater.exe",
+        "rollback",
+        "تُستعاد ملفات النسخة",
+        "لا تُمس بيانات",
+    ):
+        assert fragment in readme, fragment
+
+
+def test_owner_tools_document_update_builder_and_key_isolation() -> None:
+    owner_readme = (ROOT / "owner-tools" / "README.md").read_text(encoding="utf-8")
+    builder_readme = (ROOT / "owner-tools" / "update_builder" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    for fragment in (
+        "update_ed25519_private.key",
+        "update_builder/",
+        "PharmaDesk-Update-<الإصدار>.zip",
+        "ProgramData",
+    ):
+        assert fragment in owner_readme, fragment
+    for fragment in (
+        "update_ed25519_private.key",
+        "PharmaDesk-Update-<الإصدار>.zip",
+        "update-manifest.json",
+        "Ed25519",
+        "SHA-256",
+        "ProgramData",
+        "keygen --key-id update-2026",
+        "cli.py build",
+        "تحديث البرنامج من ملف ZIP",
+        "تأكيد التحديث الآن",
+        "pre-update-<الإصدار>-<الوقت>.db",
+        "PharmaDeskUpdater.exe",
+        "rollback",
+        "لا يُشحن",
+    ):
+        assert fragment in builder_readme, fragment
+
+
+def test_private_update_key_stays_ignored_by_git() -> None:
+    ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "owner-tools/private-keys/" in ignore
+    assert "*.key" in ignore
+    assert "*.db" in ignore

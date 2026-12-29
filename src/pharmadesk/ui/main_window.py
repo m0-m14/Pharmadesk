@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.container = container
         self._logging_out = False
+        self._closing_for_update = False
         self._catalog_update_worker: CatalogUpdateWorker | None = None
         self._catalog_update_pending: CatalogPendingUpdate | None = None
         self.catalog_update_message = ""
@@ -438,6 +439,7 @@ class MainWindow(QMainWindow):
             page.navigate_requested.connect(self._navigate_to)
             if isinstance(page, SettingsPage):
                 page.scanner_config_changed.connect(self.reload_scanner_config)
+                page.update_launched.connect(self._on_update_launched)
             if isinstance(page, BackupPage):
                 page.restore_completed.connect(self.logout_requested.emit)
             if isinstance(page, CatalogueSyncPage):
@@ -666,6 +668,16 @@ class MainWindow(QMainWindow):
     def mark_logging_out(self) -> None:
         """Tell closeEvent that the close is part of a logout, not an app exit."""
         self._logging_out = True
+
+    def _on_update_launched(self) -> None:
+        """Close cleanly so the external update helper can replace files.
+
+        ``closed`` is still emitted (not a logout), letting the application
+        event loop exit and release the database and single-instance mutex.
+        """
+        self._closing_for_update = True
+        self.statusBar().showMessage("جارٍ تحديث البرنامج...", 0)
+        self.close()
 
     def _logout(self) -> None:
         from pharmadesk.ui.widgets import confirm

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
@@ -12,6 +14,10 @@ from pharmadesk.bootstrap import single_instance
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.bootstrap.runtime import configure_webengine_cache
 from pharmadesk.bootstrap.startup import initialize_application
+from pharmadesk.domain.update_handshake import (
+    parse_update_handshake_argument,
+    write_update_handshake,
+)
 from pharmadesk.infrastructure.persistence.session import APP_VERSION
 from pharmadesk.ui.login import LoginDialog
 from pharmadesk.ui.main_window import MainWindow
@@ -86,23 +92,56 @@ def _report_duplicate_instance() -> None:
         print(_DUPLICATE_INSTANCE_MESSAGE, file=sys.stderr)
 
 
+def _write_handshake_safely(
+    path: Path | None, *, ok: bool, message: str = ""
+) -> None:
+    if path is None:
+        return
+    # pragma: no cover - best effort during startup failure
+    with contextlib.suppress(Exception):
+        write_update_handshake(path, ok=ok, version=APP_VERSION, message=message)
+
+
 def main() -> int:
     if "--version" in sys.argv[1:]:
         print(f"MS PharmaDesk {APP_VERSION}")
         return 0
     try:
+        handshake_path = parse_update_handshake_argument(sys.argv[1:])
+    except ValueError as exc:
+        print(f"تعذر بدء التشغيل: {exc}", file=sys.stderr)
+        return 1
+    try:
         guard = single_instance.acquire()
     except single_instance.SingleInstanceError as exc:
+        if handshake_path is not None:
+            _write_handshake_safely(
+                handshake_path,
+                ok=False,
+                message=f"تعذر بدء التشغيل: {exc}",
+            )
+            return 1
         print(f"تعذر بدء التشغيل: {exc}", file=sys.stderr)
         return 1
     if guard is None:
+        if handshake_path is not None:
+            _write_handshake_safely(
+                handshake_path,
+                ok=False,
+                message=_DUPLICATE_INSTANCE_MESSAGE,
+            )
+            return 1
         _report_duplicate_instance()
         return 1
     try:
         try:
             app, container = build_application()
+            if handshake_path is not None:
+                # The helper waits for this marker before deleting its rollback
+                # copy; a failed write is treated as a startup failure so the
+                # previous version is restored instead of running unconfirmed.
+                write_update_handshake(handshake_path, ok=True, version=APP_VERSION)
         except Exception as exc:
-            fallback = QApplication.instance() or QApplication(sys.argv)
             detail = str(exc)
             try:
                 from pharmadesk.bootstrap.runtime import resolve_startup_paths
@@ -110,6 +149,10 @@ def main() -> int:
                 detail += f"\n\nمجلد البيانات المتوقع: {resolve_startup_paths().root}"
             except Exception:  # pragma: no cover - the primary error is already shown
                 pass
+            if handshake_path is not None:
+                _write_handshake_safely(handshake_path, ok=False, message=detail)
+                return 1
+            fallback = QApplication.instance() or QApplication(sys.argv)
             QMessageBox.critical(
                 None,
                 "تعذر بدء التشغيل",

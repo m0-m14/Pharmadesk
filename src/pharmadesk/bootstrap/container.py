@@ -29,6 +29,7 @@ from pharmadesk.application.sales_service import PosService, SalesService
 from pharmadesk.application.scanning import ScanConfig
 from pharmadesk.application.settings_service import SettingsService
 from pharmadesk.application.stocktake_service import StocktakeService
+from pharmadesk.application.update_service import UpdateService
 from pharmadesk.bootstrap.paths import WorkspacePaths
 from pharmadesk.domain.clock import Clock, SystemClock
 from pharmadesk.infrastructure.persistence.session import Database
@@ -61,6 +62,7 @@ class AppContainer:
     reports: ReportService
     dashboard: DashboardService
     backup: BackupService
+    updates: UpdateService
     importer: ImportService
     audit: AuditService
     licensing: LicenseService
@@ -133,6 +135,7 @@ class AppContainer:
             reports=ReportService(db, clock),
             dashboard=DashboardService(db, clock),
             backup=BackupService(db, paths, clock),
+            updates=UpdateService(db, paths, clock),
             importer=ImportService(db, clock, clock_guard=clock_guard),
             audit=AuditService(db),
             licensing=LicenseService(db, clock),

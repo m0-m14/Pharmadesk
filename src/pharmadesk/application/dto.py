@@ -1392,3 +1392,36 @@ class CatalogUpdateCheckResult:
     @property
     def requires_price_change(self) -> bool:
         return any(item.preview.requires_price_change for item in self.pending)
+
+
+# --------------------------------------------------------------------------
+# Signed manual application update DTOs
+# --------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class AppUpdatePreview:
+    """A verified application update ZIP waiting for explicit confirmation."""
+
+    current_version: str
+    new_version: str
+    release_date: str
+    release_notes: str
+    key_id: str
+    package_path: str
+    package_name: str
+    package_size: int
+    package_sha256: str
+    file_count: int
+    total_bytes: int
+    is_same_version: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AppUpdateApplyResult:
+    """Result of creating the pre-update backup and launching the helper."""
+
+    version: str
+    key_id: str
+    package_sha256: str
+    backup_path: str
+    backup_name: str
+    staging_dir: str

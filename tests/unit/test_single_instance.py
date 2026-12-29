@@ -12,6 +12,7 @@ import pytest
 
 import pharmadesk.__main__ as main_module
 from pharmadesk.bootstrap import single_instance
+from pharmadesk.domain.update_handshake import read_update_handshake
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows named mutex")
@@ -170,5 +171,134 @@ def test_main_releases_guard_when_runner_fails(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(RuntimeError, match="simulated UI crash"):
         main_module.main()
+    assert guard.released is True
+    assert container.closed is True
+
+
+def test_main_rejects_handshake_flag_without_a_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["pharmadesk", "--update-handshake"])
+
+    def must_not_acquire(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("invalid arguments must be rejected before the mutex")
+
+    monkeypatch.setattr(single_instance, "acquire", must_not_acquire)
+
+    assert main_module.main() == 1
+
+
+def test_main_writes_failed_handshake_when_instance_already_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    handshake = tmp_path / "handshake.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pharmadesk", "--update-handshake", str(handshake)],
+    )
+    monkeypatch.setattr(single_instance, "acquire", lambda *_args, **_kwargs: None)
+
+    assert main_module.main() == 1
+    payload = read_update_handshake(handshake)
+    assert payload is not None
+    assert payload["ok"] is False
+    assert "يعمل بالفعل" in payload["message"]
+
+
+def test_main_writes_failed_handshake_when_mutex_acquisition_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    handshake = tmp_path / "handshake.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pharmadesk", "--update-handshake", str(handshake)],
+    )
+
+    def fail_acquire(*_args: object, **_kwargs: object) -> object:
+        raise single_instance.SingleInstanceError("mutex denied")
+
+    monkeypatch.setattr(single_instance, "acquire", fail_acquire)
+
+    assert main_module.main() == 1
+    payload = read_update_handshake(handshake)
+    assert payload is not None
+    assert payload["ok"] is False
+    assert "mutex denied" in payload["message"]
+
+
+def test_main_writes_failed_handshake_when_build_application_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    handshake = tmp_path / "handshake.json"
+
+    class FakeGuard:
+        released = False
+
+        def release(self) -> None:
+            self.released = True
+
+    guard = FakeGuard()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pharmadesk", "--update-handshake", str(handshake)],
+    )
+    monkeypatch.setattr(single_instance, "acquire", lambda *_args, **_kwargs: guard)
+
+    def fail_build() -> object:
+        raise RuntimeError("workspace unavailable")
+
+    monkeypatch.setattr(main_module, "build_application", fail_build)
+
+    assert main_module.main() == 1
+    assert guard.released is True
+    payload = read_update_handshake(handshake)
+    assert payload is not None
+    assert payload["ok"] is False
+    assert "workspace unavailable" in payload["message"]
+
+
+def test_main_writes_successful_handshake_after_build_succeeds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    handshake = tmp_path / "handshake.json"
+
+    class FakeGuard:
+        released = False
+
+        def release(self) -> None:
+            self.released = True
+
+    class FakeContainer:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeRunner:
+        def __init__(self, _app: object, _container: object) -> None:
+            pass
+
+        def start(self) -> int:
+            return 0
+
+    guard = FakeGuard()
+    container = FakeContainer()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pharmadesk", "--update-handshake", str(handshake)],
+    )
+    monkeypatch.setattr(single_instance, "acquire", lambda *_args, **_kwargs: guard)
+    monkeypatch.setattr(main_module, "build_application", lambda: (object(), container))
+    monkeypatch.setattr(main_module, "ApplicationRunner", FakeRunner)
+
+    assert main_module.main() == 0
+    payload = read_update_handshake(handshake)
+    assert payload is not None
+    assert payload["ok"] is True
+    assert payload["version"] == main_module.APP_VERSION
     assert guard.released is True
     assert container.closed is True

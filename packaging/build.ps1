@@ -12,6 +12,7 @@ $ErrorActionPreference = "Continue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $python = Join-Path $root ".venv\Scripts\python.exe"
 $specGui = Join-Path $PSScriptRoot "pharmadesk.spec"
+$specUpdater = Join-Path $PSScriptRoot "updater.spec"
 $specAcceptance = Join-Path $PSScriptRoot "acceptance.spec"
 $iss = Join-Path $PSScriptRoot "pharmadesk.iss"
 $dist = Join-Path $root ".build\pyinstaller"
@@ -22,7 +23,7 @@ $installerDir = Join-Path $root ".build\installer"
 if (-not (Test-Path -LiteralPath $python)) {
     throw "Missing virtual environment: $python"
 }
-foreach ($file in @($specGui, $specAcceptance, $iss)) {
+foreach ($file in @($specGui, $specUpdater, $specAcceptance, $iss)) {
     if (-not (Test-Path -LiteralPath $file)) { throw "Missing build input: $file" }
 }
 
@@ -41,6 +42,14 @@ foreach ($directory in @($dist, $distAcceptance, $work, $installerDir)) {
 Write-Host "[BUILD] compiling PharmaDesk.exe (windowed)"
 & $python -m PyInstaller --noconfirm --clean --distpath $dist --workpath $work $specGui
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller GUI build failed ($LASTEXITCODE)" }
+
+# The update helper is a single-file windowed executable placed inside the
+# application folder so the installer and signed update ZIP both ship it.
+$updaterExe = Join-Path $dist "PharmaDesk\PharmaDeskUpdater.exe"
+Write-Host "[BUILD] compiling PharmaDeskUpdater.exe (windowed one-file helper)"
+& $python -m PyInstaller --noconfirm --clean --distpath (Join-Path $dist "PharmaDesk") --workpath (Join-Path $work "updater") $specUpdater
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller updater build failed ($LASTEXITCODE)" }
+if (-not (Test-Path -LiteralPath $updaterExe)) { throw "Updater helper output missing: $updaterExe" }
 
 Write-Host "[BUILD] compiling PharmaDeskAcceptance.exe (build-only probe)"
 & $python -m PyInstaller --noconfirm --clean --distpath $distAcceptance --workpath $work $specAcceptance
@@ -96,6 +105,7 @@ def version(name):
 
 
 exe = ROOT / ".build" / "pyinstaller" / "PharmaDesk" / "PharmaDesk.exe"
+updater = ROOT / ".build" / "pyinstaller" / "PharmaDesk" / "PharmaDeskUpdater.exe"
 probe = ROOT / ".build" / "acceptance" / "PharmaDeskAcceptance" / "PharmaDeskAcceptance.exe"
 payload = {
     "schema": "pharmadesk.build-manifest/1",
@@ -115,6 +125,14 @@ payload = {
         "executable": str(exe),
         "sha256": sha256(exe),
         "windowed": True,
+        "signed": False,
+        "signature": "none",
+    },
+    "updater": {
+        "executable": str(updater),
+        "sha256": sha256(updater),
+        "windowed": True,
+        "single_file": True,
         "signed": False,
         "signature": "none",
     },

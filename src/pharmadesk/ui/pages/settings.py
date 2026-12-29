@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -17,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pharmadesk.application.dto import AppUpdateApplyResult, AppUpdatePreview
 from pharmadesk.application.permissions import ADMIN_SETTINGS
 from pharmadesk.application.printing.paper import (
     PAPER_58MM,
@@ -25,12 +29,15 @@ from pharmadesk.application.printing.paper import (
     parse_printable_width,
 )
 from pharmadesk.bootstrap.container import AppContainer
+from pharmadesk.infrastructure.persistence.session import APP_VERSION
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.widgets import (
     Card,
+    FormDialog,
     PageHeader,
     SectionTitle,
     attempt,
+    attempt_value,
     ghost_button,
     primary_button,
 )
@@ -45,8 +52,84 @@ def _spin(minimum: int, maximum: int, value: int, suffix: str = "") -> QSpinBox:
     return spin
 
 
+def _size_text(size: int) -> str:
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} ميجابايت"
+    if size >= 1024:
+        return f"{size / 1024:.1f} كيلوبايت"
+    return f"{size} بايت"
+
+
+class UpdatePreviewDialog(FormDialog):
+    """Confirmation dialog showing current/new version, notes and backup notice."""
+
+    def __init__(self, preview: AppUpdatePreview, parent: QWidget | None = None) -> None:
+        super().__init__(f"تحديث البرنامج — الإصدار {preview.new_version}", parent)
+        self.preview = preview
+        self.confirm_requested = False
+        self.setMinimumWidth(560)
+
+        form = QFormLayout()
+        self.current_version_label = QLabel(preview.current_version)
+        self.new_version_label = QLabel(preview.new_version)
+        self.release_date_label = QLabel(preview.release_date)
+        self.package_label = QLabel(
+            f"{preview.package_name} — {_size_text(preview.package_size)}"
+        )
+        self.files_label = QLabel(
+            f"{preview.file_count} ملف — {_size_text(preview.total_bytes)}"
+        )
+        self.key_label = QLabel(preview.key_id)
+        form.addRow("الإصدار الحالي", self.current_version_label)
+        form.addRow("إصدار التحديث", self.new_version_label)
+        form.addRow("تاريخ الإصدار", self.release_date_label)
+        form.addRow("الملف", self.package_label)
+        form.addRow("المحتويات", self.files_label)
+        form.addRow("مفتاح التوقيع", self.key_label)
+        self.form_host.addLayout(form)
+
+        if preview.is_same_version:
+            same_note = QLabel(
+                "هذا الملف يحمل نفس إصدار البرنامج الحالي؛ سيُعاد تثبيت ملفاته بعد "
+                "التحقق الكامل من التوقيع والبصمات."
+            )
+            same_note.setObjectName("WarningText")
+            same_note.setWordWrap(True)
+            self.form_host.addWidget(same_note)
+
+        self.form_host.addWidget(SectionTitle("ملاحظات الإصدار"))
+        self.release_notes_label = QLabel(preview.release_notes or "لا توجد ملاحظات إصدار.")
+        self.release_notes_label.setWordWrap(True)
+        self.release_notes_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.form_host.addWidget(self.release_notes_label)
+
+        self.backup_note_label = QLabel(
+            "قبل بدء التحديث سيُنشئ البرنامج نسخة احتياطية فورية لقاعدة البيانات في "
+            "مجلد backups باسم pre-update-<الإصدار>-<الوقت>.db، ثم يتحقق من توقيع "
+            "Ed25519 وبصمة SHA-256 لكل ملف داخل ملف ZIP. تُستبدل ملفات البرنامج فقط "
+            "ولا تُمس بيانات الصيدلية في ProgramData. سيُغلق البرنامج مؤقتًا ثم يُعاد "
+            "فتحه تلقائيًا بعد التحديث، وفي حال فشل الاستخراج أو بدء التشغيل تُستعاد "
+            "النسخة السابقة تلقائيًا."
+        )
+        self.backup_note_label.setObjectName("Muted")
+        self.backup_note_label.setWordWrap(True)
+        self.form_host.addWidget(self.backup_note_label)
+
+        ok_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        cancel_button = self.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        ok_button.setText("تأكيد التحديث الآن")
+        cancel_button.setText("إلغاء")
+
+    def on_accept(self) -> None:
+        self.confirm_requested = True
+        self.accept()
+
+
 class SettingsPage(BasePage):
     scanner_config_changed = Signal()
+    update_launched = Signal()
 
     def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
         super().__init__(container, parent)
@@ -203,6 +286,32 @@ class SettingsPage(BasePage):
         catalogue_warning.setWordWrap(True)
         catalogue.body.addWidget(catalogue_warning)
         layout.addWidget(catalogue)
+
+        about = Card()
+        about.body.addWidget(SectionTitle("حول البرنامج وتحديث النظام"))
+        self.current_version_label = QLabel(f"إصدار البرنامج الحالي: {APP_VERSION}")
+        about.body.addWidget(self.current_version_label)
+        self.update_button = primary_button("تحديث البرنامج من ملف ZIP")
+        self.update_button.clicked.connect(self._choose_update_zip)
+        update_row = QHBoxLayout()
+        update_row.addWidget(self.update_button)
+        update_row.addStretch(1)
+        about.body.addLayout(update_row)
+        self.update_status_label = QLabel("لم يتم بدء أي تحديث للبرنامج في هذه الجلسة.")
+        self.update_status_label.setObjectName("Muted")
+        self.update_status_label.setWordWrap(True)
+        about.body.addWidget(self.update_status_label)
+        update_note = QLabel(
+            "التحديث اليدوي الآمن: اختر ملف ZIP موقّعًا أرسله المالك. يتحقق البرنامج من "
+            "توقيع Ed25519 وبصمة SHA-256 لكل ملف داخل الملف قبل استبدال أي شيء، "
+            "وينشئ نسخة احتياطية فورية لقاعدة البيانات داخل مجلد backups أولًا. "
+            "تُستبدل ملفات البرنامج فقط ولا تُمس بيانات الصيدلية في ProgramData، "
+            "وفي حال فشل الاستخراج أو بدء التشغيل تُستعاد ملفات النسخة السابقة تلقائيًا."
+        )
+        update_note.setObjectName("Muted")
+        update_note.setWordWrap(True)
+        about.body.addWidget(update_note)
+        layout.addWidget(about)
         layout.addStretch(1)
 
         scroll.setWidget(content)
@@ -211,6 +320,8 @@ class SettingsPage(BasePage):
         can_admin = self.actor.can(ADMIN_SETTINGS)
         self.save_button.setVisible(can_admin)
         self.reload_button.setVisible(can_admin)
+        self.update_button.setVisible(can_admin)
+        self.update_button.setEnabled(can_admin)
         if not can_admin:
             for widget in (
                 self.name,
@@ -343,5 +454,50 @@ class SettingsPage(BasePage):
 
         LicenseDialog(self.container.licensing, actor=self.actor, parent=self).exec()
 
+    def _choose_update_zip(self) -> None:
+        if not self.actor.can(ADMIN_SETTINGS):
+            return
+        target, _file_filter = QFileDialog.getOpenFileName(
+            self,
+            "اختيار ملف تحديث البرنامج",
+            str(self.container.paths.exports),
+            "حزمة تحديث PharmaDesk (*.zip)",
+        )
+        if not target:
+            return
+        self.preview_update_file(Path(target))
 
-__all__ = ["SettingsPage"]
+    def preview_update_file(self, path: Path) -> AppUpdatePreview | None:
+        """Verify a signed update ZIP, show confirmation and launch on accept."""
+        ok, preview = attempt_value(
+            self, lambda: self.container.updates.preview(self.actor, path)
+        )
+        if not ok or not isinstance(preview, AppUpdatePreview):
+            return None
+        dialog = UpdatePreviewDialog(preview, parent=self)
+        if not dialog.exec() or not dialog.confirm_requested:
+            return preview
+        return self._apply_preview(preview)
+
+    def _apply_preview(self, preview: AppUpdatePreview) -> AppUpdatePreview | None:
+        ok, result = attempt_value(
+            self,
+            lambda: self.container.updates.apply(
+                self.actor,
+                preview.package_path,
+                expected_sha256=preview.package_sha256,
+                expected_version=preview.new_version,
+            ),
+        )
+        if not ok or not isinstance(result, AppUpdateApplyResult):
+            return None
+        self.update_status_label.setText(
+            f"تم إنشاء النسخة الاحتياطية: {result.backup_name} — جارٍ بدء أداة التحديث "
+            f"للإصدار {result.version}. سيُغلق البرنامج الآن ثم يُعاد فتحه تلقائيًا."
+        )
+        self.notify(f"جارٍ تحديث البرنامج إلى الإصدار {result.version}...")
+        self.update_launched.emit()
+        return preview
+
+
+__all__ = ["SettingsPage", "UpdatePreviewDialog"]
