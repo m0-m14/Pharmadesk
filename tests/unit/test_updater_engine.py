@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -111,6 +112,7 @@ def test_successful_update_swaps_files_preserves_uninstaller_and_programdata(
     programdata_before = _snapshot(programdata)
     package = signed_update_package(tmp_path / "PharmaDesk-Update-0.2.0.zip")
     handshake_root = tmp_path / "handshake"
+    handshake_root.mkdir()
     launches: list[tuple[str, list[str], str]] = []
     process = FakeProcess()
     waited: list[tuple[int, float]] = []
@@ -496,7 +498,7 @@ def test_missing_handshake_dir_creation_failure_rolls_back(
     install = _install(tmp_path)
     before = _install_snapshot(install)
     package = signed_update_package(tmp_path / "pkg.zip")
-    # Point handshake_dir at an existing *file* so mkdir fails.
+    # Point handshake_dir at an existing *file* so the directory check fails.
     bad_handshake = tmp_path / "not-a-directory"
     bad_handshake.write_text("file", encoding="utf-8")
     with pytest.raises(UpdaterStartupError, match="مجلد مصافحة"):
@@ -508,6 +510,65 @@ def test_missing_handshake_dir_creation_failure_rolls_back(
         )
     assert _install_snapshot(install) == before
     assert not (install / "rollback").exists()
+
+    # A missing handshake directory is rejected too; the elevated helper must
+    # never create it on behalf of the de-elevated app.
+    missing_handshake = tmp_path / "missing-handshake"
+    with pytest.raises(UpdaterStartupError, match="مجلد مصافحة"):
+        apply_update(
+            package,
+            install,
+            keyring=update_keyring(),
+            handshake_dir=missing_handshake,
+        )
+    assert not missing_handshake.exists()
+    assert _install_snapshot(install) == before
+    assert not (install / "rollback").exists()
+
+
+def test_launch_desktop_process_hides_helper_pyinstaller_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pharmadesk.updater import windows as updater_windows
+
+    captured: dict[str, Any] = {}
+
+    class FakePopen:
+        def __init__(self, argv: list[str], *, cwd: str) -> None:
+            captured["argv"] = argv
+            captured["cwd"] = cwd
+            captured["env"] = dict(os.environ)
+
+    def fake_popen(argv: Any, *, cwd: str) -> FakePopen:
+        return FakePopen(list(argv), cwd=cwd)
+
+    monkeypatch.setattr(updater_windows.sys, "platform", "win32")
+    monkeypatch.setattr(updater_windows, "is_admin", lambda: False)
+    monkeypatch.setattr(updater_windows.subprocess, "Popen", fake_popen)
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", r"C:\Temp\_MEI123")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", r"C:\Temp\PharmaDeskUpdater.exe")
+    monkeypatch.setenv("_PYI_PARENT_PROCESS_LEVEL", "1")
+    monkeypatch.delenv("PYINSTALLER_RESET_ENVIRONMENT", raising=False)
+
+    exe = tmp_path / "PharmaDesk.exe"
+    updater_windows.launch_desktop_process(
+        exe, ["--update-handshake", str(tmp_path / "hs.json")], tmp_path
+    )
+
+    child_env = captured["env"]
+    assert captured["argv"] == [
+        str(exe),
+        "--update-handshake",
+        str(tmp_path / "hs.json"),
+    ]
+    assert captured["cwd"] == str(tmp_path)
+    assert "_PYI_APPLICATION_HOME_DIR" not in child_env
+    assert "_PYI_ARCHIVE_FILE" not in child_env
+    assert "_PYI_PARENT_PROCESS_LEVEL" not in child_env
+    assert child_env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    # The helper's own process environment is restored after launching.
+    assert os.environ["_PYI_ARCHIVE_FILE"] == r"C:\Temp\PharmaDeskUpdater.exe"
+    assert "PYINSTALLER_RESET_ENVIRONMENT" not in os.environ
 
 
 def test_popen_handle_wraps_real_process() -> None:
@@ -555,6 +616,8 @@ def test_cli_main_passes_arguments_and_returns_zero(
             "2.5",
             "--startup-timeout",
             "3.5",
+            "--handshake-dir",
+            str(tmp_path / "handshake"),
         ],
         apply_fn=fake_apply,
         shower=lambda title, message: shown.append((title, message)),
@@ -571,6 +634,7 @@ def test_cli_main_passes_arguments_and_returns_zero(
     assert call["parent_pid"] == 123
     assert call["wait_timeout"] == 2.5
     assert call["startup_timeout"] == 3.5
+    assert call["handshake_dir"] == str(tmp_path / "handshake")
     assert call["keyring"].key_ids == (UPDATE_KEY_ID,)
 
     calls.clear()
@@ -592,6 +656,7 @@ def test_cli_main_passes_arguments_and_returns_zero(
         keyring=update_keyring(),
     )
     assert calls[0]["parent_pid"] is None
+    assert calls[0]["handshake_dir"] is None
 
 
 def test_cli_main_reports_updater_errors_and_unexpected_errors(

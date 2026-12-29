@@ -55,6 +55,14 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_STARTUP_TIMEOUT_SECONDS,
         help="Seconds to wait for the new application's startup handshake",
     )
+    parser.add_argument(
+        "--handshake-dir",
+        default=None,
+        help=(
+            "Existing, non-elevated directory where the new application writes "
+            "the startup handshake. When omitted a temporary directory is created."
+        ),
+    )
     return parser
 
 
@@ -95,6 +103,7 @@ def main(
             parent_pid=args.parent_pid if args.parent_pid > 0 else None,
             wait_timeout=args.wait_timeout,
             startup_timeout=args.startup_timeout,
+            handshake_dir=args.handshake_dir,
         )
     except UpdaterError as exc:
         active_show(PROGRAM_TITLE, str(exc))

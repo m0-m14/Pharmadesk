@@ -306,6 +306,8 @@ def test_apply_creates_verified_backup_stages_package_and_launches_helper(
     assert staged_zip.read_bytes() == package.read_bytes()
     assert staged_zip.stat().st_size == preview.package_size
 
+    handshake_dir = staging_dir / "handshake"
+    assert handshake_dir.is_dir()
     assert args == [
         "--package",
         str(staged_zip),
@@ -317,12 +319,17 @@ def test_apply_creates_verified_backup_stages_package_and_launches_helper(
         str(install),
         "--parent-pid",
         "4321",
+        "--handshake-dir",
+        str(handshake_dir),
     ]
-    # Staging contains only the update package and helper — no DB or settings.
+    # Staging contains only the update package, helper and the pre-created
+    # handshake directory — no DB or settings.
     assert sorted(p.name for p in staging_dir.iterdir()) == [
         "PharmaDesk-Update-0.2.0.zip",
         "PharmaDeskUpdater.exe",
+        "handshake",
     ]
+    assert list(handshake_dir.iterdir()) == []
     assert not any(
         p.suffix.lower() in {".db", ".ini", ".log", ".json"}
         for p in staging_dir.rglob("*")

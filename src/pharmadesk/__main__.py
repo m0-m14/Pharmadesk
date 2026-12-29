@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import os
 import sys
 from pathlib import Path
@@ -24,6 +24,7 @@ from pharmadesk.ui.main_window import MainWindow
 from pharmadesk.ui.theme import apply_theme
 
 _DUPLICATE_INSTANCE_MESSAGE = "PharmaDesk يعمل بالفعل.\nأغلق النسخة المفتوحة أولًا، ثم أعد المحاولة."
+LOGGER = logging.getLogger("pharmadesk")
 
 
 class ApplicationRunner:
@@ -97,9 +98,12 @@ def _write_handshake_safely(
 ) -> None:
     if path is None:
         return
-    # pragma: no cover - best effort during startup failure
-    with contextlib.suppress(Exception):
+    try:
         write_update_handshake(path, ok=ok, version=APP_VERSION, message=message)
+    except Exception as exc:  # pragma: no cover - best effort during startup failure
+        LOGGER.error(
+            "Could not write update startup handshake at %s: %s", path, exc
+        )
 
 
 def main() -> int:
@@ -134,6 +138,7 @@ def main() -> int:
         _report_duplicate_instance()
         return 1
     try:
+        container: AppContainer | None = None
         try:
             app, container = build_application()
             if handshake_path is not None:
@@ -143,6 +148,18 @@ def main() -> int:
                 write_update_handshake(handshake_path, ok=True, version=APP_VERSION)
         except Exception as exc:
             detail = str(exc)
+            LOGGER.error("PharmaDesk failed to start: %s", detail, exc_info=True)
+            if handshake_path is not None:
+                LOGGER.error(
+                    "Update startup handshake failure (handshake=%s, error=%s)",
+                    handshake_path,
+                    detail,
+                )
+            if container is not None:
+                try:
+                    container.close()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Could not close container after startup failure")
             try:
                 from pharmadesk.bootstrap.runtime import resolve_startup_paths
 
@@ -163,6 +180,7 @@ def main() -> int:
             )
             del fallback
             return 1
+        assert container is not None
         try:
             return ApplicationRunner(app, container).start()
         finally:

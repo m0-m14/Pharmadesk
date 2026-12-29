@@ -277,17 +277,19 @@ def apply_update(
         ) from exc
 
     if handshake_dir is not None:
+        # The non-elevated application pre-creates this directory inside its
+        # staging folder.  The elevated helper must not create it: a folder
+        # created by an elevated process carries a High integrity label, and
+        # the de-elevated new app would then be unable to write the handshake.
         handshake_root = Path(handshake_dir)
-        try:
-            handshake_root.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
+        if not handshake_root.is_dir():
             try:
                 _rollback_install(install, rollback_dir)
             except UpdaterRollbackError as rollback_exc:
-                raise rollback_exc from exc
+                raise rollback_exc from None
             raise UpdaterStartupError(
-                f"تعذر تجهيز مجلد مصافحة بدء التشغيل: {exc}"
-            ) from exc
+                f"مجلد مصافحة بدء التشغيل غير موجود أو غير صالح: {handshake_root}"
+            )
         owned_handshake = False
     else:
         try:

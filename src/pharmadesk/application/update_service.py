@@ -198,6 +198,12 @@ class UpdateService:
         staged_package, staged_helper, staging_dir = self._stage_package(
             verified, helper_path
         )
+        # Create the handshake folder here, in the non-elevated application
+        # process, before launching the elevated helper.  If the elevated helper
+        # created it under the user's temp folder it would carry a High
+        # integrity label, and the de-elevated new app could not write the
+        # startup handshake into it.
+        handshake_dir = self._create_handshake_directory(staging_dir)
         args = [
             "--package",
             str(staged_package),
@@ -209,6 +215,8 @@ class UpdateService:
             str(install_dir),
             "--parent-pid",
             str(self._parent_pid if self._parent_pid is not None else os.getpid()),
+            "--handshake-dir",
+            str(handshake_dir),
         ]
         try:
             with _staging_temp_environment(staging_dir):
@@ -337,6 +345,18 @@ class UpdateService:
                 f"تعذر نسخ حزمة التحديث وأداة التحديث إلى المجلد المؤقت: {exc}"
             ) from exc
         return staged_package, staged_helper, staging_dir
+
+    @staticmethod
+    def _create_handshake_directory(staging_dir: Path) -> Path:
+        handshake_dir = staging_dir / "handshake"
+        try:
+            handshake_dir.mkdir(parents=False, exist_ok=False)
+        except OSError as exc:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise UpdateError(
+                f"تعذر تجهيز مجلد مصافحة بدء تشغيل التحديث: {exc}"
+            ) from exc
+        return handshake_dir
 
     def _audit_launch(
         self,

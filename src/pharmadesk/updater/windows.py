@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any
@@ -356,6 +358,36 @@ def _try_launch_with_explorer_token(
         kernel32.CloseHandle(primary_token)
 
 
+_PYINSTALLER_ENV_KEYS = (
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+)
+
+
+@contextmanager
+def _clean_child_environment() -> Iterator[None]:
+    """Hide the helper's PyInstaller one-file variables from the new app.
+
+    The helper is a PyInstaller one-file executable, so its bootloader exports
+    ``_PYI_*`` variables that point at the helper's temporary extraction folder.
+    Passing those to a second PyInstaller application can confuse its startup.
+    """
+    names = (*_PYINSTALLER_ENV_KEYS, "PYINSTALLER_RESET_ENVIRONMENT")
+    previous = {name: os.environ.get(name) for name in names}
+    try:
+        for name in _PYINSTALLER_ENV_KEYS:
+            os.environ.pop(name, None)
+        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def launch_desktop_process(
     exe: Path | str,
     args: Sequence[str],
@@ -364,23 +396,24 @@ def launch_desktop_process(
     """Launch ``PharmaDesk.exe`` as the normal desktop user, not elevated."""
     executable = Path(exe)
     working_directory = Path(cwd)
-    if sys.platform != "win32":
+    with _clean_child_environment():
+        if sys.platform != "win32":
+            popen = subprocess.Popen(
+                [str(executable), *args],
+                cwd=str(working_directory),
+            )
+            return PopenHandle(popen)
+        if is_admin():
+            de_elevated = _try_launch_with_explorer_token(
+                executable, args, working_directory
+            )
+            if de_elevated is not None:
+                return de_elevated
         popen = subprocess.Popen(
             [str(executable), *args],
             cwd=str(working_directory),
         )
         return PopenHandle(popen)
-    if is_admin():
-        de_elevated = _try_launch_with_explorer_token(
-            executable, args, working_directory
-        )
-        if de_elevated is not None:
-            return de_elevated
-    popen = subprocess.Popen(
-        [str(executable), *args],
-        cwd=str(working_directory),
-    )
-    return PopenHandle(popen)
 
 
 def show_error_message(title: str, message: str) -> None:

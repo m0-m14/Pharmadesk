@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -302,3 +303,46 @@ def test_main_writes_successful_handshake_after_build_succeeds(
     assert payload["version"] == main_module.APP_VERSION
     assert guard.released is True
     assert container.closed is True
+
+
+def test_main_logs_unwritable_handshake_and_closes_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    handshake = blocker / "startup-handshake.json"
+
+    class FakeGuard:
+        released = False
+
+        def release(self) -> None:
+            self.released = True
+
+    class FakeContainer:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class MustNotRun:
+        def __init__(self, _app: object, _container: object) -> None:
+            raise AssertionError("startup failure must not open the main window")
+
+    guard = FakeGuard()
+    container = FakeContainer()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pharmadesk", "--update-handshake", str(handshake)],
+    )
+    monkeypatch.setattr(single_instance, "acquire", lambda *_args, **_kwargs: guard)
+    monkeypatch.setattr(main_module, "build_application", lambda: (object(), container))
+    monkeypatch.setattr(main_module, "ApplicationRunner", MustNotRun)
+
+    with caplog.at_level(logging.ERROR):
+        assert main_module.main() == 1
+    assert guard.released is True
+    assert container.closed is True
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("handshake" in message.lower() for message in messages)
+    assert any(str(handshake) in message for message in messages)
