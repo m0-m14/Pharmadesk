@@ -176,9 +176,9 @@ def test_v9_to_v10_adds_reversal_columns_and_indexes_without_changing_rows(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 9
-        assert result.to_version == 12
-        assert result.applied_versions == (10, 11, 12)
-        assert upgraded.schema_version() == 12
+        assert result.to_version == 13
+        assert result.applied_versions == (10, 11, 12, 13)
+        assert upgraded.schema_version() == 13
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()
@@ -202,7 +202,7 @@ def test_v9_to_v10_adds_reversal_columns_and_indexes_without_changing_rows(
     finally:
         connection.close()
 
-    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == int(before["audit_count"]) + 3
+    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == int(before["audit_count"]) + 4
     assert int(_scalar(path, "SELECT COUNT(*) FROM backup_log")) == int(before["backup_count"]) + 1
     assert int(_scalar(path, "SELECT COUNT(*) FROM catalog_state WHERE id = 1")) == 1
     connection = sqlite3.connect(str(path))
@@ -215,7 +215,7 @@ def test_v9_to_v10_adds_reversal_columns_and_indexes_without_changing_rows(
         ).fetchone()
     finally:
         connection.close()
-    assert latest_audit == ("schema.migrate", "schema", "v11-v12")
+    assert latest_audit == ("schema.migrate", "schema", "v12-v13")
     assert latest_backup == ("pre_migration", 9)
 
     archives = sorted(workspace.backups.glob("*.pdbk.zip"))
@@ -286,9 +286,9 @@ def test_v9_to_v10_failure_rolls_back_and_remains_retryable(
         result = migrate_if_needed(retried, workspace.backups)
         assert result is not None
         assert result.from_version == 9
-        assert result.to_version == 12
-        assert result.applied_versions == (10, 11, 12)
-        assert retried.schema_version() == 12
+        assert result.to_version == 13
+        assert result.applied_versions == (10, 11, 12, 13)
+        assert retried.schema_version() == 13
         assert retried.integrity_check()[0] is True
     finally:
         retried.close()

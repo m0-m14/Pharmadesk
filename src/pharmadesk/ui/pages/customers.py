@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from html import escape
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QTableWidget,
     QWidget,
 )
 
+from pharmadesk.application.customer_service import (
+    format_statement_message,
+    whatsapp_url,
+)
 from pharmadesk.application.dto import CustomerRow, LedgerRow
 from pharmadesk.application.permissions import (
     CREDIT_COLLECT,
@@ -62,14 +72,23 @@ class CustomerDialog(FormDialog):
         self.phone = QLineEdit(customer.phone if customer else "")
         self.address = QLineEdit(customer.address if customer else "")
         self.credit_limit = QLineEdit(
-            f"{customer.credit_limit.amount:.2f}" if customer and customer.credit_limit else ""
+            f"{customer.credit_limit.amount:.2f}"
+            if customer
+            and customer.credit_limit is not None
+            and customer.credit_limit > Money.zero()
+            else ""
         )
-        self.credit_limit.setPlaceholderText("اتركه فارغًا لعدم تحديد حد ائتمان")
+        self.credit_limit.setPlaceholderText("اتركه فارغًا أو 0 لعدم تحديد حد آجل")
+        self.current_balance = QLabel(
+            money_text(customer.balance) if customer is not None else money_text(Money.zero())
+        )
+        self.current_balance.setObjectName("StatValue")
         self.opening = MoneyEdit()
         form.addRow("اسم العميل *", self.name)
         form.addRow("الهاتف", self.phone)
         form.addRow("العنوان", self.address)
-        form.addRow("حد الائتمان", self.credit_limit)
+        form.addRow("الحد الأقصى للآجل", self.credit_limit)
+        form.addRow("الرصيد المدين الحالي", self.current_balance)
         if customer is None:
             form.addRow("رصيد افتتاحي", self.opening)
         self.form_host.addLayout(form)
@@ -124,14 +143,73 @@ class CustomerStatementDialog(FormDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(f"كشف حساب — {customer.name_ar}", parent)
-        self.resize(860, 560)
-        summary = QLabel(
-            f"الرصيد الحالي: {money_text(customer.balance)} | حد الائتمان: "
-            f"{money_text(customer.credit_limit) if customer.credit_limit else 'غير محدد'}"
+        self.container = container
+        self.customer = customer
+        self.resize(920, 640)
+        actor = container.require_actor()
+        ok, statement = attempt_value(
+            self,
+            lambda: container.customers.statement_summary(customer.id, actor=actor),
         )
+        self.statement = statement if ok and statement is not None else None
+        self.rows: list[LedgerRow] = list(self.statement.rows) if self.statement else []
+        self.message = (
+            format_statement_message(self.statement) if self.statement is not None else ""
+        )
+
+        limit = (
+            self.statement.credit_limit
+            if self.statement is not None
+            else customer.credit_limit
+        )
+        limit_text = (
+            money_text(limit)
+            if limit is not None and limit > Money.zero()
+            else "غير محدد"
+        )
+        if self.statement is not None:
+            summary_text = (
+                f"الرصيد المدين الحالي: {money_text(self.statement.balance)} | "
+                f"الحد الأقصى للآجل: {limit_text}\n"
+                f"إجمالي المسحوبات: {money_text(self.statement.total_debit)} | "
+                f"المدفوعات: {money_text(self.statement.total_payments)}"
+            )
+        else:
+            summary_text = (
+                f"الرصيد المدين الحالي: {money_text(customer.balance)} | "
+                f"الحد الأقصى للآجل: {limit_text}"
+            )
+        summary = QLabel(summary_text)
         summary.setObjectName("StatValue")
         summary.setWordWrap(True)
         self.form_host.addWidget(summary)
+
+        actions = make_flow_bar()
+        self.copy_button = ghost_button("نسخ الرسالة")
+        self.copy_button.clicked.connect(self._copy_message)
+        self.whatsapp_button = primary_button("مشاركة واتساب")
+        self.whatsapp_button.setToolTip(
+            "فتح واتساب برسالة كشف الحساب على رقم هاتف العميل"
+        )
+        self.whatsapp_button.clicked.connect(self._open_whatsapp)
+        self.print_button = ghost_button("طباعة كشف الحساب")
+        self.print_button.clicked.connect(self._print_statement)
+        actions.addWidget(self.copy_button)
+        actions.addWidget(self.whatsapp_button)
+        actions.addWidget(self.print_button)
+        actions.addStretch(1)
+        self.form_host.addWidget(actions)
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("Muted")
+        self.status_label.setWordWrap(True)
+        self.form_host.addWidget(self.status_label)
+
+        self.form_host.addWidget(SectionTitle("نص كشف الحساب للمشاركة"))
+        self.message_edit = QPlainTextEdit()
+        self.message_edit.setReadOnly(True)
+        self.message_edit.setPlainText(self.message)
+        self.message_edit.setMaximumHeight(150)
+        self.form_host.addWidget(self.message_edit)
 
         self.form_host.addWidget(SectionTitle("حركات الحساب"))
         self.ledger = QTableWidget()
@@ -141,12 +219,8 @@ class CustomerStatementDialog(FormDialog):
             stretch=(2,),
         )
         self.form_host.addWidget(self.ledger, 1)
-        ok, rows = attempt_value(
-            self,
-            lambda: container.customers.statement(customer.id, actor=container.require_actor()),
-        )
-        if ok and rows:
-            fill_table(self.ledger, _ledger_rows(rows))
+        if self.rows:
+            fill_table(self.ledger, _ledger_rows(self.rows))
 
         self.form_host.addWidget(SectionTitle("فواتير آجلة غير مسددة"))
         self.sales = QTableWidget()
@@ -157,9 +231,7 @@ class CustomerStatementDialog(FormDialog):
         self.form_host.addWidget(self.sales, 1)
         ok, sales = attempt_value(
             self,
-            lambda: container.customers.open_credit_sales(
-                customer.id, actor=container.require_actor()
-            ),
+            lambda: container.customers.open_credit_sales(customer.id, actor=actor),
         )
         if ok and sales:
             fill_table(
@@ -177,6 +249,86 @@ class CustomerStatementDialog(FormDialog):
                 ],
             )
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("إغلاق")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setVisible(False)
+
+    def _copy_message(self) -> None:
+        if not self.message:
+            warning(self, "كشف الحساب", "لا توجد بيانات كشف حساب للنسخ")
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.message)
+        self.status_label.setText("تم نسخ نص كشف الحساب.")
+
+    def _open_whatsapp(self) -> None:
+        if not self.message:
+            warning(self, "كشف الحساب", "لا توجد بيانات كشف حساب للمشاركة")
+            return
+        phone = (
+            self.statement.phone
+            if self.statement is not None and self.statement.phone
+            else self.customer.phone
+        )
+        url = whatsapp_url(phone, self.message)
+        if not url:
+            warning(
+                self,
+                "مشاركة واتساب",
+                "رقم هاتف العميل غير مسجل. أضف رقم الهاتف من بيانات العميل أولًا.",
+            )
+            return
+        QDesktopServices.openUrl(QUrl(url))
+        self.status_label.setText(f"تم فتح واتساب على الرقم: {phone}")
+
+    def _statement_html(self) -> str:
+        statement = self.statement
+        customer_name = statement.customer_name if statement else self.customer.name_ar
+        pharmacy_name = statement.pharmacy_name if statement else "صيدلية"
+        parts = [
+            "<html dir='rtl'><head><meta charset='utf-8'></head><body>",
+            f"<h2>{escape(pharmacy_name)}</h2>",
+            f"<h3>كشف حساب العميل — {escape(customer_name)}</h3>",
+        ]
+        if statement is not None:
+            parts.append(
+                f"<p>إجمالي المسحوبات: {money_text(statement.total_debit)} ج.م &nbsp;|&nbsp; "
+                f"المدفوعات: {money_text(statement.total_payments)} ج.م &nbsp;|&nbsp; "
+                f"الرصيد المتبقي: {money_text(statement.balance)} ج.م</p>"
+            )
+        parts.append(
+            "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
+            "<tr><th>التاريخ</th><th>النوع</th><th>البيان</th>"
+            "<th>مدين</th><th>دائن</th><th>الرصيد</th></tr>"
+        )
+        for row in self.rows:
+            parts.append(
+                "<tr>"
+                f"<td>{escape(row.business_date)}</td>"
+                f"<td>{escape(ledger_entry_text(row.entry_type))}</td>"
+                f"<td>{escape(row.description)}</td>"
+                f"<td>{money_text(row.debit) if row.debit > Money.zero() else ''}</td>"
+                f"<td>{money_text(row.credit) if row.credit > Money.zero() else ''}</td>"
+                f"<td>{money_text(row.balance)}</td>"
+                "</tr>"
+            )
+        parts.append("</table></body></html>")
+        return "".join(parts)
+
+    def _print_statement(self) -> None:
+        try:
+            from PySide6.QtGui import QTextDocument
+            from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+        except ImportError:
+            warning(self, "طباعة", "طباعة الكشف غير متاحة على هذا النظام")
+            return
+        document = QTextDocument()
+        document.setHtml(self._statement_html())
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        dialog = QPrintDialog(printer, self)
+        dialog.setWindowTitle("طباعة كشف الحساب")
+        if dialog.exec():
+            document.print_(printer)
+            self.status_label.setText("تم إرسال كشف الحساب إلى الطابعة.")
 
 
 def _ledger_rows(rows: list[LedgerRow]) -> list[list[str]]:
@@ -200,14 +352,14 @@ class CollectDialog(FormDialog):
         customer: CustomerRow,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__("تحصيل دفعة", parent)
+        super().__init__("تسجيل سداد", parent)
         self.container = container
         self.customer = customer
         form = QFormLayout()
         form.addRow("العميل", QLabel(customer.name_ar))
-        form.addRow("المديونية الحالية", QLabel(money_text(customer.balance)))
+        form.addRow("الرصيد المدين الحالي", QLabel(money_text(customer.balance)))
         self.amount = MoneyEdit()
-        form.addRow("مبلغ التحصيل", self.amount)
+        form.addRow("مبلغ السداد", self.amount)
         self.method = QComboBox()
         self.method.addItem("نقدي", "cash")
         self.method.addItem("بطاقة", "card")
@@ -215,7 +367,11 @@ class CollectDialog(FormDialog):
         form.addRow("الطريقة", self.method)
         self.notes = QLineEdit()
         form.addRow("ملاحظات", self.notes)
+        hint = QLabel("يُسجل السداد على الوردية المفتوحة ويُضاف إلى درج النقدية عند الدفع النقدي.")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
         self.form_host.addLayout(form)
+        self.form_host.addWidget(hint)
         self.amount.setFocus()
 
     def on_accept(self) -> None:
@@ -312,9 +468,9 @@ class CustomersPage(BasePage):
         self.add_button.clicked.connect(self._add)
         self.edit_button = ghost_button("تعديل")
         self.edit_button.clicked.connect(self._edit)
-        self.statement_button = ghost_button("كشف حساب")
+        self.statement_button = ghost_button("كشف حساب / مشاركة واتساب")
         self.statement_button.clicked.connect(self._statement)
-        self.collect_button = primary_button("تحصيل")
+        self.collect_button = primary_button("تسجيل سداد")
         self.collect_button.clicked.connect(self._collect)
         self.aging_button = ghost_button("أعمار الديون")
         self.aging_button.clicked.connect(self._aging)
@@ -349,7 +505,7 @@ class CustomersPage(BasePage):
         self.table = QTableWidget()
         configure_table(
             self.table,
-            ["الكود", "العميل", "الهاتف", "الرصيد المستحق", "حد الائتمان", "الحالة"],
+            ["الكود", "العميل", "الهاتف", "الرصيد المدين الحالي", "الحد الأقصى للآجل", "الحالة"],
             stretch=(1,),
         )
         self.table.doubleClicked.connect(lambda _index: self._statement())
@@ -379,7 +535,9 @@ class CustomersPage(BasePage):
                     customer.name_ar,
                     customer.phone,
                     money_text(customer.balance),
-                    money_text(customer.credit_limit) if customer.credit_limit else "غير محدد",
+                    money_text(customer.credit_limit)
+                    if customer.credit_limit and customer.credit_limit > Money.zero()
+                    else "غير محدد",
                     "نشط" if customer.is_active else "موقوف",
                 ]
                 for customer in customers
@@ -413,7 +571,7 @@ class CustomersPage(BasePage):
         if customer is None:
             return
         if customer.balance <= Money.zero():
-            warning(self, "تحصيل", "لا توجد مديونية على هذا العميل")
+            warning(self, "تسجيل سداد", "لا توجد مديونية على هذا العميل")
             return
         if CollectDialog(self.container, customer, self).exec():
             self.refresh()

@@ -17,6 +17,7 @@ from pharmadesk.application.cash_service import (
 )
 from pharmadesk.application.catalog_service import CatalogService
 from pharmadesk.application.clock_guard import ClockGuard
+from pharmadesk.application.credit_transactions import record_credit_transaction
 from pharmadesk.application.dto import (
     BarcodeMatch,
     PaymentInput,
@@ -61,6 +62,7 @@ from pharmadesk.application.stock_ops import (
 from pharmadesk.application.trade_status import ensure_tradeable_for_sale
 from pharmadesk.domain.cart import Cart, CartError, CartItem
 from pharmadesk.domain.clock import Clock, SystemClock
+from pharmadesk.domain.formatting import money_text
 from pharmadesk.domain.inventory import (
     BatchCandidate,
     allocate_fefo,
@@ -633,15 +635,22 @@ class SalesService:
         change = Money.sum(
             [tender_change for _method, _applied, _offered, tender_change, _ref in plan]
         )
-        if payment_type == "credit" and customer is not None and customer.credit_limit is not None:
+        if (
+            payment_type == "credit"
+            and customer is not None
+            and customer.credit_limit is not None
+            and customer.credit_limit > Money.zero()
+        ):
             exposure = customer.balance + due
             if exposure > customer.credit_limit and not (
                 actor.can(CUSTOMERS_CREDIT_LIMIT) and override_reason.strip()
             ):
                 raise ValidationError(
-                    f"تجاوز حد الائتمان للعميل {customer.name_ar}. "
-                    f"الحد: {customer.credit_limit} والمستحق بعد الفاتورة: {exposure}. "
-                    "يلزم صلاحية تجاوز وسبب مكتوب."
+                    f"تحذير: الفاتورة تتجاوز حد الائتمان للعميل {customer.name_ar}. "
+                    f"الرصيد الحالي: {money_text(customer.balance)}، "
+                    f"حد الائتمان: {money_text(customer.credit_limit)}، "
+                    f"المستحق بعد الفاتورة: {money_text(exposure)}. "
+                    "يلزم صلاحية تجاوز حد الائتمان وسبب مكتوب."
                 )
 
         sale = Sale(
@@ -850,6 +859,7 @@ class SalesService:
                     ref_id=sale.id,
                 )
         sale.paid_total = paid_total
+        credit_ledger: CustomerLedger | None = None
         if payment_type == "cash":
             sale.due_total = Money.zero()
             sale.payment_status = "paid"
@@ -859,21 +869,20 @@ class SalesService:
                 "paid" if due.is_zero() else ("partial" if paid_total > Money.zero() else "unpaid")
             )
             if customer is not None:
-                session.add(
-                    CustomerLedger(
-                        uid=new_uid(),
-                        customer_id=customer.id,
-                        ts=utc_now_iso(),
-                        business_date=business_date,
-                        entry_type="sale",
-                        debit=totals.total,
-                        credit=paid_total,
-                        ref_type="sale",
-                        ref_id=sale.id,
-                        user_id=actor.user_id,
-                        notes=sale.doc_no,
-                    )
+                credit_ledger = CustomerLedger(
+                    uid=new_uid(),
+                    customer_id=customer.id,
+                    ts=utc_now_iso(),
+                    business_date=business_date,
+                    entry_type="sale",
+                    debit=totals.total,
+                    credit=paid_total,
+                    ref_type="sale",
+                    ref_id=sale.id,
+                    user_id=actor.user_id,
+                    notes=sale.doc_no,
                 )
+                session.add(credit_ledger)
                 customer.balance = customer.balance + due
             if due > Money.zero() and override_reason.strip():
                 write_audit(
@@ -886,7 +895,7 @@ class SalesService:
                     reason=override_reason,
                 )
         session.flush()
-        write_audit(
+        sale_audit = write_audit(
             session,
             actor=actor,
             action="sale.post",
@@ -901,6 +910,13 @@ class SalesService:
             },
             reason=price_override_reason,
         )
+        if credit_ledger is not None and customer is not None:
+            record_credit_transaction(
+                session,
+                credit_ledger,
+                balance_after=customer.balance,
+                audit_log_id=sale_audit.id,
+            )
         return CheckoutResult(
             sale_id=sale.id,
             doc_no=sale.doc_no,
@@ -1074,28 +1090,30 @@ class SalesService:
                     ref_id=sale.id,
                     notes=reason,
                 )
+        void_ledger: CustomerLedger | None = None
+        void_customer: Customer | None = None
         if sale.customer_id is not None and sale.type == "credit":
             customer = session.get(Customer, sale.customer_id)
             if customer is not None:
-                session.add(
-                    CustomerLedger(
-                        uid=new_uid(),
-                        customer_id=customer.id,
-                        ts=utc_now_iso(),
-                        business_date=shift.business_date,
-                        entry_type="void",
-                        debit=sale.paid_total,
-                        credit=sale.total,
-                        ref_type="sale_void",
-                        ref_id=sale.id,
-                        user_id=actor.user_id,
-                        notes=reason,
-                    )
+                void_ledger = CustomerLedger(
+                    uid=new_uid(),
+                    customer_id=customer.id,
+                    ts=utc_now_iso(),
+                    business_date=shift.business_date,
+                    entry_type="void",
+                    debit=sale.paid_total,
+                    credit=sale.total,
+                    ref_type="sale_void",
+                    ref_id=sale.id,
+                    user_id=actor.user_id,
+                    notes=reason,
                 )
+                session.add(void_ledger)
                 customer.balance = customer.balance - sale.due_total
+                void_customer = customer
         sale.status = "voided"
         sale.due_total = Money.zero()
-        write_audit(
+        void_audit = write_audit(
             session,
             actor=actor,
             action="sale.void",
@@ -1105,6 +1123,13 @@ class SalesService:
             after={"status": "voided", "refund": str(sale.paid_total)},
             reason=reason,
         )
+        if void_ledger is not None and void_customer is not None:
+            record_credit_transaction(
+                session,
+                void_ledger,
+                balance_after=void_customer.balance,
+                audit_log_id=void_audit.id,
+            )
 
     # --------------------------------------------------------------- returns
     def list_sale_returns(
@@ -1414,27 +1439,29 @@ class SalesService:
         return_doc.total = returned_total
         return_doc.tax_total = returned_tax_total
         receivable_reduction = Money.zero()
+        return_ledger: CustomerLedger | None = None
+        return_customer: Customer | None = None
         if sale.type == "credit" and sale.customer_id is not None:
             customer = session.get(Customer, sale.customer_id)
             if customer is not None:
                 receivable_reduction = min(returned_total, due_before)
                 if receivable_reduction > Money.zero():
-                    session.add(
-                        CustomerLedger(
-                            uid=new_uid(),
-                            customer_id=customer.id,
-                            ts=utc_now_iso(),
-                            business_date=shift.business_date,
-                            entry_type="return",
-                            debit=Money.zero(),
-                            credit=receivable_reduction,
-                            ref_type="sale_return",
-                            ref_id=return_doc.id,
-                            user_id=actor.user_id,
-                            notes=reason,
-                        )
+                    return_ledger = CustomerLedger(
+                        uid=new_uid(),
+                        customer_id=customer.id,
+                        ts=utc_now_iso(),
+                        business_date=shift.business_date,
+                        entry_type="return",
+                        debit=Money.zero(),
+                        credit=receivable_reduction,
+                        ref_type="sale_return",
+                        ref_id=return_doc.id,
+                        user_id=actor.user_id,
+                        notes=reason,
                     )
+                    session.add(return_ledger)
                     customer.balance = customer.balance - receivable_reduction
+                    return_customer = customer
                     sale.due_total = sale.due_total - receivable_reduction
                     sale.payment_status = (
                         "paid"
@@ -1517,7 +1544,7 @@ class SalesService:
                 notes=reason,
             )
         return_doc.refund_amount = total_refunded
-        write_audit(
+        return_audit = write_audit(
             session,
             actor=actor,
             action="sale.return",
@@ -1549,6 +1576,13 @@ class SalesService:
             },
             reason=reason,
         )
+        if return_ledger is not None and return_customer is not None:
+            record_credit_transaction(
+                session,
+                return_ledger,
+                balance_after=return_customer.balance,
+                audit_log_id=return_audit.id,
+            )
         return return_doc.id
 
     def reverse_sale_return(
@@ -1678,22 +1712,22 @@ class SalesService:
                         "disposition": item.disposition,
                     }
                 )
+            reversal_ledger: CustomerLedger | None = None
             if receivable_part > Money.zero() and customer is not None:
-                session.add(
-                    CustomerLedger(
-                        uid=new_uid(),
-                        customer_id=customer.id,
-                        ts=utc_now_iso(),
-                        business_date=business_date,
-                        entry_type="return_reversal",
-                        debit=receivable_part,
-                        credit=Money.zero(),
-                        ref_type="sale_return",
-                        ref_id=return_doc.id,
-                        user_id=actor.user_id,
-                        notes=f"عكس مرتجع بيع — {reason.strip()}",
-                    )
+                reversal_ledger = CustomerLedger(
+                    uid=new_uid(),
+                    customer_id=customer.id,
+                    ts=utc_now_iso(),
+                    business_date=business_date,
+                    entry_type="return_reversal",
+                    debit=receivable_part,
+                    credit=Money.zero(),
+                    ref_type="sale_return",
+                    ref_id=return_doc.id,
+                    user_id=actor.user_id,
+                    notes=f"عكس مرتجع بيع — {reason.strip()}",
                 )
+                session.add(reversal_ledger)
                 customer.balance = customer.balance + receivable_part
                 sale.due_total = sale.due_total + receivable_part
                 sale.payment_status = (
@@ -1734,7 +1768,7 @@ class SalesService:
             return_doc.reversed_at = utc_now_iso()
             return_doc.reversed_by = actor.user_id
             return_doc.reversal_reason = reason.strip()
-            write_audit(
+            reversal_audit = write_audit(
                 session,
                 actor=actor,
                 action="sale.return.reverse",
@@ -1765,6 +1799,13 @@ class SalesService:
                 },
                 reason=reason.strip(),
             )
+            if reversal_ledger is not None and customer is not None:
+                record_credit_transaction(
+                    session,
+                    reversal_ledger,
+                    balance_after=customer.balance,
+                    audit_log_id=reversal_audit.id,
+                )
             return return_doc.id
 
     def expected_cash_for_shift(self, shift_id: int, *, actor: Actor) -> Money:

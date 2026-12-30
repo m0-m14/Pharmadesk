@@ -674,6 +674,118 @@ _V12_DDL: tuple[_Statement, ...] = (
 )
 
 
+_V13_DDL: tuple[_Statement, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS credit_transactions (
+        id INTEGER NOT NULL,
+        uid VARCHAR(26) NOT NULL,
+        customer_id INTEGER NOT NULL,
+        ledger_entry_id INTEGER,
+        audit_log_id INTEGER,
+        ts VARCHAR(32) NOT NULL,
+        business_date VARCHAR(10) NOT NULL,
+        transaction_type VARCHAR(30) NOT NULL,
+        debit INTEGER NOT NULL DEFAULT 0,
+        credit INTEGER NOT NULL DEFAULT 0,
+        balance_after INTEGER NOT NULL DEFAULT 0,
+        ref_type VARCHAR(40) NOT NULL DEFAULT '',
+        ref_id INTEGER,
+        user_id INTEGER,
+        notes TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (id),
+        CONSTRAINT uq_credit_transactions_uid UNIQUE (uid),
+        CONSTRAINT uq_credit_transactions_ledger_entry_id UNIQUE (ledger_entry_id),
+        FOREIGN KEY(customer_id) REFERENCES customers (id),
+        FOREIGN KEY(ledger_entry_id) REFERENCES customer_ledger (id),
+        FOREIGN KEY(audit_log_id) REFERENCES audit_log (id),
+        FOREIGN KEY(user_id) REFERENCES users (id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_credit_transactions_customer_ts "
+    "ON credit_transactions (customer_id, ts)",
+    "CREATE INDEX IF NOT EXISTS ix_credit_transactions_audit_log_id "
+    "ON credit_transactions (audit_log_id)",
+)
+
+
+_LEDGER_TO_CREDIT_TRANSACTION_TYPE: dict[str, str] = {
+    "opening": "opening",
+    "sale": "credit_sale",
+    "payment": "payment",
+    "return": "credit_return",
+    "return_reversal": "return_reversal",
+    "void": "void",
+    "writeoff": "writeoff",
+}
+
+
+def _backfill_credit_transactions(connection: sqlite3.Connection) -> None:
+    """Mirror historical ``customer_ledger`` rows into ``credit_transactions``.
+
+    The backfill is idempotent: rows already linked by ``ledger_entry_id`` are
+    skipped.  Legacy rows keep ``audit_log_id`` empty because the original audit
+    row cannot be reconstructed reliably after the fact.
+    """
+    existing = {
+        int(row[0])
+        for row in connection.execute(
+            "SELECT ledger_entry_id FROM credit_transactions "
+            "WHERE ledger_entry_id IS NOT NULL"
+        ).fetchall()
+    }
+    rows = connection.execute(
+        "SELECT id, customer_id, ts, business_date, entry_type, debit, credit, "
+        "ref_type, ref_id, user_id, notes FROM customer_ledger "
+        "ORDER BY customer_id, ts, id"
+    ).fetchall()
+    running_customer: int | None = None
+    running_balance = 0
+    for (
+        ledger_id,
+        customer_id,
+        ts,
+        business_date,
+        entry_type,
+        debit,
+        credit,
+        ref_type,
+        ref_id,
+        user_id,
+        notes,
+    ) in rows:
+        if int(customer_id) != running_customer:
+            running_customer = int(customer_id)
+            running_balance = 0
+        running_balance += int(debit or 0) - int(credit or 0)
+        if int(ledger_id) in existing:
+            continue
+        transaction_type = _LEDGER_TO_CREDIT_TRANSACTION_TYPE.get(
+            str(entry_type), str(entry_type)
+        )
+        connection.execute(
+            "INSERT INTO credit_transactions "
+            "(uid, customer_id, ledger_entry_id, audit_log_id, ts, business_date, "
+            "transaction_type, debit, credit, balance_after, ref_type, ref_id, "
+            "user_id, notes) "
+            "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                new_uid(),
+                int(customer_id),
+                int(ledger_id),
+                str(ts or ""),
+                str(business_date or ""),
+                transaction_type,
+                int(debit or 0),
+                int(credit or 0),
+                running_balance,
+                str(ref_type or ""),
+                int(ref_id) if ref_id is not None else None,
+                int(user_id) if user_id is not None else None,
+                str(notes or ""),
+            ),
+        )
+
+
 def _backfill_tax_and_returns(connection: sqlite3.Connection) -> None:
     """Normalize tax categories and snapshot legacy taxable totals exactly."""
     connection.execute(
@@ -831,6 +943,7 @@ _STEPS: dict[int, tuple[_Statement, ...]] = {
     9: _V10_DDL,
     10: _V11_DDL,
     11: _V12_DDL,
+    12: _V13_DDL,
 }
 
 _BACKFILLS: dict[int, Callable[[sqlite3.Connection], None]] = {
@@ -838,6 +951,7 @@ _BACKFILLS: dict[int, Callable[[sqlite3.Connection], None]] = {
     9: _backfill_supplier_credits,
     11: _backfill_catalog_sync,
     12: _backfill_tax_and_returns,
+    13: _backfill_credit_transactions,
 }
 
 __all__ = [

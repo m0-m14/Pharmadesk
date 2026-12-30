@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from urllib.parse import quote
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -10,7 +11,15 @@ from sqlalchemy.orm import Session
 from pharmadesk.application.audit import write_audit
 from pharmadesk.application.cash_service import open_shift, record_cash_movement
 from pharmadesk.application.clock_guard import ClockGuard
-from pharmadesk.application.dto import AgingBuckets, CustomerRow, LedgerRow, SaleRow
+from pharmadesk.application.credit_transactions import record_credit_transaction
+from pharmadesk.application.dto import (
+    AgingBuckets,
+    CreditTransactionRow,
+    CustomerRow,
+    CustomerStatement,
+    LedgerRow,
+    SaleRow,
+)
 from pharmadesk.application.errors import NotFoundError, ValidationError
 from pharmadesk.application.ids import new_uid
 from pharmadesk.application.permissions import (
@@ -24,20 +33,59 @@ from pharmadesk.application.permissions import (
 )
 from pharmadesk.application.sql_utils import money_from_sum
 from pharmadesk.domain.clock import Clock, SystemClock
+from pharmadesk.domain.formatting import money_text
 from pharmadesk.domain.money import Money
-from pharmadesk.domain.text import compact_text
+from pharmadesk.domain.text import compact_text, normalize_digits
 from pharmadesk.infrastructure.persistence.models import (
+    CreditTransaction,
     Customer,
     CustomerLedger,
     CustomerPayment,
     CustomerPaymentAllocation,
     Sale,
+    User,
 )
 from pharmadesk.infrastructure.persistence.session import (
     Database,
+    get_setting,
     next_sequence,
     utc_now_iso,
 )
+
+
+def whatsapp_url(phone: str, message: str) -> str:
+    """Build a ``wa.me`` share link for an Egyptian phone number.
+
+    The helper is intentionally tolerant of spaces, dashes and Arabic-Indic
+    digits.  Local numbers starting with ``0`` are converted to the ``20``
+    country code; numbers already in international format are kept as-is.
+    """
+    raw = normalize_digits(phone)
+    digits = "".join(character for character in raw if character.isdigit())
+    if not digits:
+        return ""
+    if digits.startswith("00"):
+        digits = digits[2:]
+    elif digits.startswith("0"):
+        digits = "20" + digits[1:]
+    elif len(digits) == 10 and digits.startswith("1"):
+        digits = "20" + digits
+    return f"https://wa.me/{digits}?text={quote(message, safe='')}"
+
+
+def format_statement_message(statement: CustomerStatement) -> str:
+    """Return the customer-facing Arabic statement summary shared on WhatsApp."""
+    pharmacy = statement.pharmacy_name.strip() or "صيدلية"
+    lines = [
+        f"*{pharmacy}*",
+        f"كشف حساب العميل: {statement.customer_name}",
+        f"إجمالي المسحوبات: {money_text(statement.total_debit)} ج.م",
+        f"المدفوعات: {money_text(statement.total_payments)} ج.م",
+    ]
+    if not statement.adjustments.is_zero():
+        lines.append(f"المرتجعات والتسويات: {money_text(statement.adjustments)} ج.م")
+    lines.append(f"الرصيد المتبقي: {money_text(statement.balance)} ج.م")
+    return "\n".join(lines)
 
 
 class CustomerService:
@@ -87,6 +135,23 @@ class CustomerService:
                 for customer in session.scalars(query.order_by(Customer.name_ar)).all()
             ]
 
+    def get_customer(self, customer_id: int, *, actor: Actor) -> CustomerRow:
+        require(actor, CUSTOMERS_READ)
+        with self._db.read() as session:
+            customer = session.get(Customer, customer_id)
+            if customer is None:
+                raise NotFoundError("العميل غير موجود")
+            return CustomerRow(
+                id=customer.id,
+                code=customer.code,
+                name_ar=customer.name_ar,
+                phone=customer.phone,
+                address=customer.address,
+                credit_limit=customer.credit_limit,
+                balance=customer.balance,
+                is_active=customer.is_active,
+            )
+
     def create_customer(
         self,
         actor: Actor,
@@ -107,6 +172,8 @@ class CustomerService:
             raise ValidationError("الرصيد الافتتاحي لا يكون سالبًا")
         if credit_limit is not None and credit_limit < Money.zero():
             raise ValidationError("حد الائتمان لا يكون سالبًا")
+        if credit_limit is not None and credit_limit.is_zero():
+            credit_limit = None
         with self._db.transaction() as session:
             customer = Customer(
                 uid=new_uid(),
@@ -123,22 +190,22 @@ class CustomerService:
             )
             session.add(customer)
             session.flush()
+            opening_ledger: CustomerLedger | None = None
             if not opening.is_zero():
-                session.add(
-                    CustomerLedger(
-                        uid=new_uid(),
-                        customer_id=customer.id,
-                        ts=utc_now_iso(),
-                        business_date=self._clock.today().isoformat(),
-                        entry_type="opening",
-                        debit=opening,
-                        credit=Money.zero(),
-                        ref_type="opening",
-                        user_id=actor.user_id,
-                        notes="رصيد افتتاحي",
-                    )
+                opening_ledger = CustomerLedger(
+                    uid=new_uid(),
+                    customer_id=customer.id,
+                    ts=utc_now_iso(),
+                    business_date=self._clock.today().isoformat(),
+                    entry_type="opening",
+                    debit=opening,
+                    credit=Money.zero(),
+                    ref_type="opening",
+                    user_id=actor.user_id,
+                    notes="رصيد افتتاحي",
                 )
-            write_audit(
+                session.add(opening_ledger)
+            audit_entry = write_audit(
                 session,
                 actor=actor,
                 action="customer.create",
@@ -146,6 +213,13 @@ class CustomerService:
                 entity_uid=customer.uid,
                 after={"name": name, "opening": str(opening)},
             )
+            if opening_ledger is not None:
+                record_credit_transaction(
+                    session,
+                    opening_ledger,
+                    balance_after=opening,
+                    audit_log_id=audit_entry.id,
+                )
             return customer.id
 
     def update_customer(
@@ -166,6 +240,8 @@ class CustomerService:
             raise ValidationError("اسم العميل مطلوب")
         if credit_limit is not None and credit_limit < Money.zero():
             raise ValidationError("حد الائتمان لا يكون سالبًا")
+        if credit_limit is not None and credit_limit.is_zero():
+            credit_limit = None
         with self._db.transaction() as session:
             customer = session.get(Customer, customer_id)
             if customer is None:
@@ -187,34 +263,120 @@ class CustomerService:
                 after={"credit_limit": str(credit_limit), "is_active": is_active},
             )
 
+    @staticmethod
+    def _statement_rows(
+        session: Session, customer_id: int
+    ) -> tuple[list[LedgerRow], Money, Money, Money]:
+        entries = session.scalars(
+            select(CustomerLedger)
+            .where(CustomerLedger.customer_id == customer_id)
+            .order_by(CustomerLedger.ts, CustomerLedger.id)
+        ).all()
+        running = Money.zero()
+        total_debit = Money.zero()
+        total_credit = Money.zero()
+        total_payments = Money.zero()
+        rows: list[LedgerRow] = []
+        for entry in entries:
+            running = running + entry.debit - entry.credit
+            total_debit = total_debit + entry.debit
+            total_credit = total_credit + entry.credit
+            if entry.entry_type == "payment":
+                total_payments = total_payments + entry.credit
+            rows.append(
+                LedgerRow(
+                    id=entry.id,
+                    ts=entry.ts,
+                    business_date=entry.business_date,
+                    entry_type=entry.entry_type,
+                    description=entry.notes or entry.ref_type,
+                    debit=entry.debit,
+                    credit=entry.credit,
+                    balance=running,
+                )
+            )
+        return rows, total_debit, total_payments, total_credit
+
     def statement(self, customer_id: int, *, actor: Actor) -> list[LedgerRow]:
         require(actor, CUSTOMERS_READ)
         with self._db.read() as session:
             customer = session.get(Customer, customer_id)
             if customer is None:
                 raise NotFoundError("العميل غير موجود")
-            entries = session.scalars(
-                select(CustomerLedger)
-                .where(CustomerLedger.customer_id == customer_id)
-                .order_by(CustomerLedger.ts, CustomerLedger.id)
-            ).all()
-            running = Money.zero()
-            rows: list[LedgerRow] = []
-            for entry in entries:
-                running = running + entry.debit - entry.credit
-                rows.append(
-                    LedgerRow(
-                        id=entry.id,
-                        ts=entry.ts,
-                        business_date=entry.business_date,
-                        entry_type=entry.entry_type,
-                        description=entry.notes or entry.ref_type,
-                        debit=entry.debit,
-                        credit=entry.credit,
-                        balance=running,
-                    )
-                )
+            rows, _debit, _payments, _credit = self._statement_rows(session, customer_id)
             return rows
+
+    def statement_summary(self, customer_id: int, *, actor: Actor) -> CustomerStatement:
+        require(actor, CUSTOMERS_READ)
+        with self._db.read() as session:
+            customer = session.get(Customer, customer_id)
+            if customer is None:
+                raise NotFoundError("العميل غير موجود")
+            rows, total_debit, total_payments, total_credit = self._statement_rows(
+                session, customer_id
+            )
+            pharmacy_name = str(get_setting(session, "pharmacy.name", "صيدلية") or "").strip()
+            return CustomerStatement(
+                customer_id=customer.id,
+                customer_name=customer.name_ar,
+                phone=customer.phone,
+                pharmacy_name=pharmacy_name or "صيدلية",
+                credit_limit=customer.credit_limit,
+                balance=customer.balance,
+                total_debit=total_debit,
+                total_payments=total_payments,
+                adjustments=total_credit - total_payments,
+                rows=tuple(rows),
+            )
+
+    def statement_message(self, customer_id: int, *, actor: Actor) -> str:
+        return format_statement_message(self.statement_summary(customer_id, actor=actor))
+
+    def statement_whatsapp_url(
+        self, customer_id: int, *, actor: Actor, phone: str = ""
+    ) -> str:
+        statement = self.statement_summary(customer_id, actor=actor)
+        message = format_statement_message(statement)
+        return whatsapp_url(phone or statement.phone, message)
+
+    def list_credit_transactions(
+        self,
+        customer_id: int | None = None,
+        *,
+        actor: Actor,
+        limit: int | None = 500,
+    ) -> list[CreditTransactionRow]:
+        require(actor, CUSTOMERS_READ)
+        with self._db.read() as session:
+            query = (
+                select(CreditTransaction, User)
+                .outerjoin(User, User.id == CreditTransaction.user_id)
+                .order_by(CreditTransaction.ts, CreditTransaction.id)
+            )
+            if customer_id is not None:
+                query = query.where(CreditTransaction.customer_id == customer_id)
+            if limit is not None:
+                query = query.limit(limit)
+            rows = session.execute(query).all()
+            return [
+                CreditTransactionRow(
+                    id=transaction.id,
+                    customer_id=transaction.customer_id,
+                    ledger_entry_id=transaction.ledger_entry_id,
+                    audit_log_id=transaction.audit_log_id,
+                    ts=transaction.ts,
+                    business_date=transaction.business_date,
+                    transaction_type=transaction.transaction_type,
+                    debit=transaction.debit,
+                    credit=transaction.credit,
+                    balance_after=transaction.balance_after,
+                    ref_type=transaction.ref_type,
+                    ref_id=transaction.ref_id,
+                    user_name=user.full_name if user is not None else "",
+                    notes=transaction.notes,
+                )
+                for transaction, user in rows
+            ]
 
     def open_credit_sales(self, customer_id: int, *, actor: Actor) -> list[SaleRow]:
         require(actor, CUSTOMERS_READ)
@@ -321,21 +483,20 @@ class CustomerService:
             if remaining > Money.zero():
                 raise ValidationError("تعذر توزيع كامل المبلغ على فواتير العميل")
             customer.balance = customer.balance - amount
-            session.add(
-                CustomerLedger(
-                    uid=new_uid(),
-                    customer_id=customer.id,
-                    ts=utc_now_iso(),
-                    business_date=shift.business_date,
-                    entry_type="payment",
-                    debit=Money.zero(),
-                    credit=amount,
-                    ref_type="customer_payment",
-                    ref_id=payment.id,
-                    user_id=actor.user_id,
-                    notes=notes,
-                )
+            payment_ledger = CustomerLedger(
+                uid=new_uid(),
+                customer_id=customer.id,
+                ts=utc_now_iso(),
+                business_date=shift.business_date,
+                entry_type="payment",
+                debit=Money.zero(),
+                credit=amount,
+                ref_type="customer_payment",
+                ref_id=payment.id,
+                user_id=actor.user_id,
+                notes=notes,
             )
+            session.add(payment_ledger)
             if method == "cash":
                 record_cash_movement(
                     session,
@@ -348,7 +509,7 @@ class CustomerService:
                     ref_id=payment.id,
                     notes=notes,
                 )
-            write_audit(
+            audit_entry = write_audit(
                 session,
                 actor=actor,
                 action="credit.collect",
@@ -356,6 +517,12 @@ class CustomerService:
                 entity_uid=payment.uid,
                 after={"amount": str(amount), "customer": customer.name_ar},
                 reason=notes,
+            )
+            record_credit_transaction(
+                session,
+                payment_ledger,
+                balance_after=customer.balance,
+                audit_log_id=audit_entry.id,
             )
             return payment.id
 
@@ -450,20 +617,19 @@ class CustomerService:
                 raise ValidationError("مبلغ الإعدام أكبر من مديونية العميل")
             shift = open_shift(session)
             business_date = shift.business_date if shift else self._clock.today().isoformat()
-            session.add(
-                CustomerLedger(
-                    uid=new_uid(),
-                    customer_id=customer.id,
-                    ts=utc_now_iso(),
-                    business_date=business_date,
-                    entry_type="writeoff",
-                    debit=Money.zero(),
-                    credit=amount,
-                    ref_type="bad_debt_writeoff",
-                    user_id=actor.user_id,
-                    notes=f"{reason} — اعتماد: {approver}",
-                )
+            writeoff_ledger = CustomerLedger(
+                uid=new_uid(),
+                customer_id=customer.id,
+                ts=utc_now_iso(),
+                business_date=business_date,
+                entry_type="writeoff",
+                debit=Money.zero(),
+                credit=amount,
+                ref_type="bad_debt_writeoff",
+                user_id=actor.user_id,
+                notes=f"{reason} — اعتماد: {approver}",
             )
+            session.add(writeoff_ledger)
             customer.balance = customer.balance - amount
             remaining = amount
             sales = session.scalars(
@@ -483,7 +649,7 @@ class CustomerService:
                 sale.due_total = sale.due_total - reduction
                 sale.payment_status = "paid" if sale.due_total.is_zero() else "partial"
                 remaining = remaining - reduction
-            write_audit(
+            audit_entry = write_audit(
                 session,
                 actor=actor,
                 action="credit.writeoff",
@@ -492,6 +658,12 @@ class CustomerService:
                 before={"balance": str(customer.balance + amount)},
                 after={"balance": str(customer.balance)},
                 reason=f"{reason} — اعتماد: {approver}",
+            )
+            record_credit_transaction(
+                session,
+                writeoff_ledger,
+                balance_after=customer.balance,
+                audit_log_id=audit_entry.id,
             )
             return customer.id
 

@@ -31,6 +31,7 @@ from pharmadesk.application.dto import (
 )
 from pharmadesk.application.errors import NotFoundError
 from pharmadesk.application.permissions import (
+    CUSTOMERS_CREDIT_LIMIT,
     CUSTOMERS_EDIT,
     SALES_CREDIT,
     SALES_DISCOUNT,
@@ -489,18 +490,99 @@ class CreditCheckoutDialog(_TenderFormMixin, FormDialog):
         self.customer_id = customer_id
         self.checkout: CheckoutResult | None = None
         self._total = cart.totals().total
+        actor = container.require_actor()
+        self.actor = actor
+        ok, customer = attempt_value(
+            self,
+            lambda: container.customers.get_customer(customer_id, actor=actor),
+        )
+        self.customer_row: CustomerRow | None = customer if ok and customer is not None else None
         form = QFormLayout()
         total_label = QLabel(money_text(cart.totals().total))
         total_label.setObjectName("StatValue")
         form.addRow("إجمالي الفاتورة الآجلة", total_label)
+        if self.customer_row is not None:
+            form.addRow("العميل", QLabel(self.customer_row.name_ar))
+            form.addRow(
+                "الرصيد الحالي",
+                QLabel(money_text(self.customer_row.balance)),
+            )
+            limit = self.customer_row.credit_limit
+            form.addRow(
+                "الحد الأقصى للآجل",
+                QLabel(
+                    money_text(limit)
+                    if limit is not None and limit > Money.zero()
+                    else "غير محدد"
+                ),
+            )
         self._init_tenders(form, initial_amount=Money.zero())
+        self.credit_warning = QLabel("")
+        self.credit_warning.setObjectName("WarningText")
+        self.credit_warning.setWordWrap(True)
+        self.credit_warning.setVisible(False)
+        form.addRow("", self.credit_warning)
         self.notes = QLineEdit()
         form.addRow("ملاحظات", self.notes)
         self.override_reason = QLineEdit()
         self.override_reason.setPlaceholderText("سبب تجاوز حد الائتمان إن وجد")
+        can_override = actor.can(CUSTOMERS_CREDIT_LIMIT)
+        self.override_reason.setEnabled(can_override)
+        if not can_override:
+            self.override_reason.setPlaceholderText(
+                "تجاوز حد الائتمان يتطلب صلاحية مدير وسببًا مكتوبًا"
+            )
         form.addRow("سبب تجاوز الائتمان", self.override_reason)
         self.form_host.addLayout(form)
+        self._refresh_credit_warning()
         self.tendered.setFocus()
+
+    def _credit_exposure(self) -> tuple[Money, Money] | None:
+        """Return ``(due_after_down_payment, exposure)`` for the selected customer."""
+        customer = self.customer_row
+        if customer is None:
+            return None
+        planned = self._planned_payments()
+        paid = Money.sum([payment.amount for payment in planned])
+        due = self._total - paid
+        if due < Money.zero():
+            due = Money.zero()
+        return due, customer.balance + due
+
+    def _refresh_credit_warning(self) -> None:
+        if not hasattr(self, "credit_warning"):
+            return
+        customer = self.customer_row
+        exposure_info = self._credit_exposure()
+        if (
+            customer is None
+            or customer.credit_limit is None
+            or customer.credit_limit <= Money.zero()
+            or exposure_info is None
+            or exposure_info[1] <= customer.credit_limit
+        ):
+            self.credit_warning.setText("")
+            self.credit_warning.setVisible(False)
+            return
+        _due, exposure = exposure_info
+        warning_text = (
+            "تحذير: الفاتورة تتجاوز حد الائتمان. "
+            f"الرصيد الحالي: {money_text(customer.balance)} | "
+            f"حد الائتمان: {money_text(customer.credit_limit)} | "
+            f"المستحق بعد الفاتورة: {money_text(exposure)}."
+        )
+        if self.actor.can(CUSTOMERS_CREDIT_LIMIT):
+            warning_text += " أدخل سبب التجاوز للمتابعة أو عدّل الدفعة المقدمة."
+        else:
+            warning_text += (
+                " لا تملك صلاحية تجاوز الحد؛ عدّل الدفعة المقدمة أو راجع المدير."
+            )
+        self.credit_warning.setText(warning_text)
+        self.credit_warning.setVisible(True)
+
+    def _update_tender_preview(self) -> None:
+        super()._update_tender_preview()
+        self._refresh_credit_warning()
 
     @property
     def _total(self) -> Money:
@@ -610,6 +692,7 @@ class PosPage(BasePage):
         self._batch_plan: list[LineBatchPlan] = []
         self._customer_names: dict[int, str] = {}
         self._customers_by_id: dict[int, CustomerRow] = {}
+        self._shift_open = False
         self._product_units_cache: dict[int, tuple[UnitRow, ...]] = {}
         self._unit_buttons: dict[int, QPushButton] = {}
         self._search_timer = QTimer(self)
@@ -757,8 +840,11 @@ class PosPage(BasePage):
         self.cash_button = success_button("دفع نقدي (F8)")
         self.cash_button.setMinimumHeight(42)
         self.cash_button.clicked.connect(self._checkout_cash)
-        self.credit_button = primary_button("بيع آجل (F9)")
+        self.credit_button = primary_button("آجل / على الحساب (F9)")
         self.credit_button.setMinimumHeight(38)
+        self.credit_button.setToolTip(
+            "اختر عميلًا مسجلًا ثم استخدم آجل / على الحساب لتسجيل الفاتورة على حسابه"
+        )
         self.credit_button.clicked.connect(self._checkout_credit)
         side.body.addWidget(self.cash_button)
         side.body.addWidget(self.credit_button)
@@ -823,7 +909,7 @@ class PosPage(BasePage):
             "F6 — اختيار العميل\n"
             "F7 — تفاصيل الدفعات والصلاحية (FEFO)\n"
             "F8 — دفع نقدي\n"
-            "F9 — بيع آجل\n"
+            "F9 — آجل / على الحساب\n"
             "Delete — حذف البند المحدد (خارج حقول الكتابة)\n"
             "Alt+1…9 — إضافة الاقتراح رقم N مباشرة\n"
             "Ctrl+1…4 — تحويل وحدة البند المحدد (علبة/شريط/قرص)\n"
@@ -865,16 +951,40 @@ class PosPage(BasePage):
     def _on_customer_changed(self, _index: int = -1) -> None:
         self._update_customer_hint()
 
+    def _sync_checkout_buttons(self) -> None:
+        selected = self.customer.currentData()
+        has_customer = selected is not None
+        if hasattr(self, "credit_button"):
+            self.credit_button.setEnabled(
+                self._shift_open and self.actor.can(SALES_CREDIT) and has_customer
+            )
+
     def _update_customer_hint(self) -> None:
         selected = self.customer.currentData()
         match = self._customers_by_id.get(int(selected)) if selected is not None else None
         if match is None:
-            self.customer_hint.setText("")
+            self.customer_hint.setText(
+                "اختر عميلًا مسجلًا لإتاحة البيع آجل / على الحساب."
+            )
+            self._sync_checkout_buttons()
             return
-        self.customer_hint.setText(
-            f"الرصيد: {money_text(match.balance)} | الحد: "
-            f"{money_text(match.credit_limit) if match.credit_limit else 'غير محدد'}"
+        limit = match.credit_limit
+        has_limit = limit is not None and limit > Money.zero()
+        limit_text = (
+            money_text(limit) if limit is not None and limit > Money.zero() else "غير محدد"
         )
+        hint = (
+            f"الرصيد المدين الحالي: {money_text(match.balance)} | "
+            f"الحد الأقصى للآجل: {limit_text}"
+        )
+        if has_limit and limit is not None and match.balance >= limit:
+            hint += " — تحذير: الرصيد وصل حد الائتمان أو تجاوزه."
+        elif has_limit and limit is not None:
+            cart_total = self.cart.totals().total
+            if cart_total > Money.zero() and match.balance + cart_total > limit:
+                hint += " — تحذير: الفاتورة الحالية تتجاوز حد الائتمان."
+        self.customer_hint.setText(hint)
+        self._sync_checkout_buttons()
 
     def _current_customer_name(self) -> str:
         """Return the bare customer name, never the combo label with the balance."""
@@ -1034,8 +1144,9 @@ class PosPage(BasePage):
             self.shift_label.setText("لا توجد وردية مفتوحة — افتح وردية قبل إتمام البيع.")
             self.shift_label.setStyleSheet(f"color: {WARNING}; font-weight: 600;")
             self.open_shift_button.setVisible(self.actor.can(SHIFT_OPEN))
+        self._shift_open = open_now
         self.cash_button.setEnabled(open_now)
-        self.credit_button.setEnabled(open_now and self.actor.can(SALES_CREDIT))
+        self._sync_checkout_buttons()
         self.invoice_discount_button.setVisible(self.actor.can(SALES_DISCOUNT))
 
     # --------------------------------------------------------------- scanning
@@ -1295,6 +1406,7 @@ class PosPage(BasePage):
         # Rendering only: the shift cannot change while the cashier is adding
         # lines, and refreshing it here added one query per scanned item.
         self._render_cart()
+        self._update_customer_hint()
 
     def _select_last_row(self) -> None:
         if self.table.rowCount() == 0:
@@ -1536,7 +1648,11 @@ class PosPage(BasePage):
             return
         customer_id = self.customer.currentData()
         if customer_id is None:
-            warning(self, "بيع آجل", "اختر عميلًا مسجلًا أولًا. البيع الآجل لا يُسجل لعميل نقدي.")
+            warning(
+                self,
+                "آجل / على الحساب",
+                "اختر عميلًا مسجلًا أولًا. البيع آجل / على الحساب لا يُسجل لعميل نقدي.",
+            )
             return
         if self._expiry_checkout_block():
             return
@@ -1549,6 +1665,7 @@ class PosPage(BasePage):
         self.cart = self.container.pos.new_cart()
         self._last_code = ""
         self._after_cart_change()
+        self._load_customers()
         self.notify(f"تم حفظ الفاتورة {result.doc_no} بإجمالي {money_text(result.total)}")
         try:
             prepared = prepare_sale_receipt(

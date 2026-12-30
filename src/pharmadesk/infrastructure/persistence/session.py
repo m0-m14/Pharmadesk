@@ -56,7 +56,7 @@ from pharmadesk.infrastructure.persistence.retry import (
 if TYPE_CHECKING:
     from pharmadesk.infrastructure.persistence.migrations import MigrationResult
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 APP_VERSION = "0.1.0"
 LOGGER = logging.getLogger("pharmadesk.persistence")
 #: Official catalogue package source.  Stored with a trailing slash; the HTTP

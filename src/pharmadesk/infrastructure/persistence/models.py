@@ -731,6 +731,41 @@ class CustomerLedger(Base):
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
 
+class CreditTransaction(Base):
+    """Customer accounts-receivable movement linked to the ledger and audit log.
+
+    Each row mirrors exactly one ``customer_ledger`` entry.  New movements carry
+    the ``audit_log.id`` of the operation that created them so the receivable
+    history stays traceable to the tamper-evident audit trail.
+    """
+
+    __tablename__ = "credit_transactions"
+    __table_args__ = (
+        Index("ix_credit_transactions_customer_ts", "customer_id", "ts"),
+        Index("ix_credit_transactions_audit_log_id", "audit_log_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    uid: Mapped[str] = mapped_column(String(26), nullable=False, unique=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), nullable=False)
+    ledger_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("customer_ledger.id"), nullable=True, unique=True
+    )
+    audit_log_id: Mapped[int | None] = mapped_column(
+        ForeignKey("audit_log.id"), nullable=True
+    )
+    ts: Mapped[str] = mapped_column(String(32), nullable=False)
+    business_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    transaction_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    debit: Mapped[Money] = mapped_column(MoneyType(), nullable=False, default=Money.zero)
+    credit: Mapped[Money] = mapped_column(MoneyType(), nullable=False, default=Money.zero)
+    balance_after: Mapped[Money] = mapped_column(MoneyType(), nullable=False, default=Money.zero)
+    ref_type: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
 class Sale(Base):
     __tablename__ = "sales"
     __table_args__ = (Index("ix_sales_business_date_status", "business_date", "status"),)

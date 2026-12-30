@@ -146,9 +146,9 @@ def test_v8_to_v9_backfills_legacy_credits_without_touching_history(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 8
-        assert result.to_version == 12
-        assert result.applied_versions == (9, 10, 11, 12)
-        assert upgraded.schema_version() == 12
+        assert result.to_version == 13
+        assert result.applied_versions == (9, 10, 11, 12, 13)
+        assert upgraded.schema_version() == 13
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()

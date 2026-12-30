@@ -243,7 +243,7 @@ def _assert_migrated_v8(
     assert "tax_total" in _column_names(path, "sale_returns")
     assert "tax_amount" in _column_names(path, "sale_return_items")
     assert "sale_return_id" in _column_names(path, "payments")
-    assert read_schema_version(Database(path)) == 12
+    assert read_schema_version(Database(path)) == 13
     assert _foreign_key_violations(path) == []
     after = _counts(path)
     assert after["products"] == counts["products"]
@@ -251,7 +251,7 @@ def _assert_migrated_v8(
     assert after["sale_lines"] == counts["sale_lines"]
     assert after["batches"] == counts["batches"]
     assert after["movements"] == counts["movements"]
-    assert after["audit"] == counts["audit"] + 8  # one audit row per applied step
+    assert after["audit"] == counts["audit"] + 9  # one audit row per applied step
     assert after["backup_log"] == counts["backup_log"] + 1
     assert _business_totals(path) == totals
     assert _scalar(path, "SELECT COUNT(*) FROM catalog_state WHERE id = 1") == 1
@@ -277,8 +277,8 @@ def test_v4_to_v8_preserves_real_rows_constraints_and_backfills_search_keys(
         result = migrate_if_needed(upgraded, backup_dir)
         assert result is not None
         assert result.from_version == 4
-        assert result.to_version == 12
-        assert result.applied_versions == (5, 6, 7, 8, 9, 10, 11, 12)
+        assert result.to_version == 13
+        assert result.applied_versions == (5, 6, 7, 8, 9, 10, 11, 12, 13)
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()
@@ -293,7 +293,7 @@ def test_v4_to_v8_preserves_real_rows_constraints_and_backfills_search_keys(
     assert manifest["kind"] == "pre_migration"
 
 
-@pytest.mark.parametrize("fail_at", [5, 6, 7, 8, 9, 10, 11, 12])
+@pytest.mark.parametrize("fail_at", [5, 6, 7, 8, 9, 10, 11, 12, 13])
 def test_failure_at_any_step_rolls_the_whole_chain_back_to_v4(
     container: AppContainer,
     admin: Actor,
@@ -323,7 +323,7 @@ def test_failure_at_any_step_rolls_the_whole_chain_back_to_v4(
     retried = Database(path)
     try:
         result = migrate_if_needed(retried, workspace.backups)
-        assert result is not None and result.to_version == 12
+        assert result is not None and result.to_version == 13
     finally:
         retried.close()
     _assert_migrated_v8(path, seeded=seeded, counts=counts, totals=totals)
@@ -341,7 +341,7 @@ def test_integrity_probe_failure_at_final_step_keeps_v4(
                 failing,
                 workspace.backups,
                 integrity_probe=lambda target: (
-                    "database disk image is malformed" if target == 12 else None
+                    "database disk image is malformed" if target == 13 else None
                 ),
             )
     finally:
@@ -416,7 +416,7 @@ def test_v4_archive_can_be_restored_and_auto_upgraded(
     try:
         message = restored.backup.restore_backup(admin, archive.path, confirmation="استعادة")
         assert "تمت استعادة" in message
-        assert restored.db.schema_version() == 12
+        assert restored.db.schema_version() == 13
         product = restored.catalog.get_product(int(seeded["product_id"]), actor=admin)
         assert product.on_hand == Quantity("27")
         assert product.name_ar == "أموكسيسيلين 500 مجم"
@@ -432,7 +432,7 @@ def test_v4_archive_can_be_restored_and_auto_upgraded(
 
     # Restoring the v4 archive replayed both migration steps and also appended
     # the restore audit row, so the business data is checked directly here.
-    assert read_schema_version(Database(path)) == 12
+    assert read_schema_version(Database(path)) == 13
     assert set(SEARCH_COLUMNS) <= _column_names(path, "products")
     assert "lead_time_days" in _column_names(path, "suppliers")
     assert _foreign_key_violations(path) == []

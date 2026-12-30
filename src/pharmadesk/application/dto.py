@@ -688,6 +688,42 @@ class LedgerRow:
 
 
 @dataclass(frozen=True, slots=True)
+class CustomerStatement:
+    """Customer account statement with receivables summary and ledger rows."""
+
+    customer_id: int
+    customer_name: str
+    phone: str
+    pharmacy_name: str
+    credit_limit: Money | None
+    balance: Money
+    total_debit: Money
+    total_payments: Money
+    adjustments: Money
+    rows: tuple[LedgerRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CreditTransactionRow:
+    """One accounts-receivable movement linked to ledger and audit trail."""
+
+    id: int
+    customer_id: int
+    ledger_entry_id: int | None
+    audit_log_id: int | None
+    ts: str
+    business_date: str
+    transaction_type: str
+    debit: Money
+    credit: Money
+    balance_after: Money
+    ref_type: str
+    ref_id: int | None
+    user_name: str
+    notes: str
+
+
+@dataclass(frozen=True, slots=True)
 class AgingBuckets:
     customer_id: int
     customer_name: str
