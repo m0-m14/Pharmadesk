@@ -2050,6 +2050,69 @@ class PosService:
         )
         return self.add_match(actor, cart, match, quantity)
 
+    def change_unit(
+        self,
+        actor: Actor,
+        cart: Cart,
+        *,
+        product_id: int,
+        from_unit_id: int,
+        to_unit_id: int,
+    ) -> CartItem:
+        """Switch one cart line to another selling unit (box ↔ strip ↔ tablet).
+
+        The numeric quantity is kept and the line price, conversion factor and
+        display unit follow the target unit's existing catalogue definition, so
+        checkout deducts the correct equivalent base stock.  If the target unit
+        is already on the invoice, the two lines are merged to keep keys unique.
+        """
+        require(actor, SALES_CREATE)
+        source = next(
+            (
+                line
+                for line in cart.items
+                if line.product_id == product_id and line.unit_id == from_unit_id
+            ),
+            None,
+        )
+        if source is None:
+            raise ValidationError("البند غير موجود في الفاتورة")
+        if from_unit_id == to_unit_id:
+            return source
+        detail = self._catalog.get_product(product_id, actor=actor)
+        ensure_tradeable_for_sale(detail.name_ar, detail.trade_status)
+        target = next((unit for unit in detail.units if unit.id == to_unit_id), None)
+        if target is None:
+            raise ValidationError("الوحدة المطلوبة غير متاحة لهذا الصنف")
+        available = self._catalog.sellable_base(product_id, actor=actor)
+        target_barcode = target.barcodes[0] if target.barcodes else ""
+        existing = next(
+            (
+                line
+                for line in cart.items
+                if line.product_id == product_id and line.unit_id == to_unit_id
+            ),
+            None,
+        )
+        if existing is not None:
+            existing.qty_units = existing.qty_units + source.qty_units
+            existing.unit_price = target.retail_price
+            existing.factor = target.factor_to_base
+            existing.unit_name = target.name_ar
+            existing.barcode = target_barcode
+            existing.available_base = available
+            existing.discount = Money.zero()
+            cart.items.remove(source)
+            return existing
+        source.unit_id = target.id
+        source.unit_name = target.name_ar
+        source.factor = target.factor_to_base
+        source.unit_price = target.retail_price
+        source.barcode = target_barcode
+        source.available_base = available
+        source.discount = Money.zero()
+        return source
+
     def set_quantity(
         self, actor: Actor, cart: Cart, product_id: int, unit_id: int, quantity: Quantity
     ) -> None:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QSplitter,
     QTableWidget,
     QWidget,
@@ -26,6 +27,7 @@ from pharmadesk.application.dto import (
     ProductDetail,
     ProductRow,
     ProductSuggestion,
+    UnitRow,
 )
 from pharmadesk.application.errors import NotFoundError
 from pharmadesk.application.permissions import (
@@ -608,6 +610,8 @@ class PosPage(BasePage):
         self._batch_plan: list[LineBatchPlan] = []
         self._customer_names: dict[int, str] = {}
         self._customers_by_id: dict[int, CustomerRow] = {}
+        self._product_units_cache: dict[int, tuple[UnitRow, ...]] = {}
+        self._unit_buttons: dict[int, QPushButton] = {}
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(160)
@@ -697,6 +701,10 @@ class PosPage(BasePage):
         self.table.itemSelectionChanged.connect(self._sync_quantity)
         cart_card.body.addWidget(self.table, 1)
 
+        self.unit_bar = make_flow_bar()
+        self.unit_bar.setVisible(False)
+        cart_card.body.addWidget(self.unit_bar)
+
         controls = make_flow_bar()
         self.quantity = QLineEdit()
         self.quantity.setMinimumWidth(60)
@@ -772,11 +780,16 @@ class PosPage(BasePage):
         QShortcut(QKeySequence("F8"), self).activated.connect(self._checkout_cash)
         QShortcut(QKeySequence("F9"), self).activated.connect(self._checkout_credit)
         QShortcut(QKeySequence("Delete"), self).activated.connect(self._remove_selected)
+        for index in range(4):
+            QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self).activated.connect(
+                lambda idx=index: self._switch_unit_at(idx)
+            )
         self._render_cart()
         self.scan.setFocus()
 
     # ------------------------------------------------------------- lifecycle
     def refresh(self) -> None:
+        self._product_units_cache.clear()
         self._load_customers()
         self._refresh_shift()
         self._render_cart()
@@ -813,6 +826,7 @@ class PosPage(BasePage):
             "F9 — بيع آجل\n"
             "Delete — حذف البند المحدد (خارج حقول الكتابة)\n"
             "Alt+1…9 — إضافة الاقتراح رقم N مباشرة\n"
+            "Ctrl+1…4 — تحويل وحدة البند المحدد (علبة/شريط/قرص)\n"
             "Enter — إضافة أفضل تطابق\n"
             "Esc — إغلاق قائمة الاقتراحات",
         )
@@ -1167,6 +1181,7 @@ class PosPage(BasePage):
         if self.cart.is_empty():
             self.last_item_label.setVisible(False)
         self._refresh_expiry_banner()
+        self._refresh_unit_bar()
 
     def _load_batch_plan(self) -> list[LineBatchPlan]:
         if self.cart.is_empty() or self.container.actor is None:
@@ -1307,6 +1322,95 @@ class PosPage(BasePage):
         item = self._selected_item_silent()
         if item is not None:
             self.quantity.setText(qty_text(item.qty_units))
+        self._refresh_unit_bar()
+
+    def _units_for_product(self, product_id: int) -> tuple[UnitRow, ...]:
+        cached = self._product_units_cache.get(product_id)
+        if cached is not None:
+            return cached
+        if self.container.actor is None:
+            return ()
+        ok, detail = attempt_value(
+            self,
+            lambda: self.container.catalog.get_product(product_id, actor=self.actor),
+        )
+        if not ok or detail is None:
+            units: tuple[UnitRow, ...] = ()
+        else:
+            units = tuple(
+                sorted(
+                    detail.units,
+                    key=lambda unit: (-unit.factor_to_base.amount, unit.id),
+                )
+            )
+        self._product_units_cache[product_id] = units
+        return units
+
+    def _refresh_unit_bar(self) -> None:
+        self.unit_bar.flow_layout().clear()
+        self._unit_buttons.clear()
+        item = self._selected_item_silent()
+        if item is None:
+            self.unit_bar.setVisible(False)
+            return
+        units = self._units_for_product(item.product_id)
+        if not units:
+            self.unit_bar.setVisible(False)
+            return
+        label = QLabel("وحدة الصرف:")
+        label.setObjectName("Muted")
+        self.unit_bar.addWidget(label)
+        for index, unit in enumerate(units):
+            button = ghost_button(unit.name_ar)
+            button.setCheckable(True)
+            button.setChecked(unit.id == item.unit_id)
+            button.setMinimumHeight(32)
+            tooltip = f"{unit.name_ar} — {money_text(unit.retail_price)} ج.م"
+            if index < 4:
+                tooltip += f" (Ctrl+{index + 1})"
+            button.setToolTip(tooltip)
+            button.clicked.connect(
+                lambda _checked=False, unit_id=unit.id: self._switch_unit(unit_id)
+            )
+            self.unit_bar.addWidget(button)
+            self._unit_buttons[unit.id] = button
+        self.unit_bar.addStretch(1)
+        self.unit_bar.setVisible(True)
+
+    def _switch_unit_at(self, index: int) -> None:
+        item = self._selected_item_silent()
+        if item is None:
+            return
+        units = self._units_for_product(item.product_id)
+        if 0 <= index < len(units):
+            self._switch_unit(units[index].id)
+
+    def _switch_unit(self, unit_id: int) -> None:
+        item = self._selected_item_silent()
+        if item is None:
+            return
+        if unit_id == item.unit_id:
+            self.scan.setFocus()
+            return
+        ok, updated = attempt_value(
+            self,
+            lambda: self.container.pos.change_unit(
+                self.actor,
+                self.cart,
+                product_id=item.product_id,
+                from_unit_id=item.unit_id,
+                to_unit_id=unit_id,
+            ),
+        )
+        if not ok or updated is None:
+            return
+        self._after_cart_change()
+        self._select_row_for(updated)
+        self.notify(
+            f"تم تحويل وحدة الصنف «{updated.product_name}» إلى {updated.unit_name} "
+            f"بسعر {money_text(updated.unit_price)} ج.م."
+        )
+        self.scan.setFocus()
 
     def _selected_item_silent(self) -> CartItem | None:
         row = selected_row(self.table)

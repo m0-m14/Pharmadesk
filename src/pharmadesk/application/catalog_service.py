@@ -27,6 +27,13 @@ from pharmadesk.application.dto import (
     UnitRow,
 )
 from pharmadesk.application.errors import ConflictError, NotFoundError, ValidationError
+from pharmadesk.application.fuzzy_search import (
+    FUZZY_FEW_RESULTS,
+    FUZZY_MAX_RESULTS,
+    FUZZY_THRESHOLD,
+    FuzzyMatcher,
+    fuzzy_query_tokens,
+)
 from pharmadesk.application.ids import new_uid
 from pharmadesk.application.permissions import (
     CATALOGUE_EDIT,
@@ -203,11 +210,87 @@ class CatalogService:
         if trade_status not in {"", "all", "active", "suspended", "withdrawn"}:
             raise ValidationError("مرشح حالة التداول غير صالح")
         with self._db.read() as session:
-            query = select(Product)
+            base_query = select(Product)
             if not include_inactive:
-                query = query.where(Product.is_active.is_(True))
+                base_query = base_query.where(Product.is_active.is_(True))
             cleaned = normalize_digits(text).strip()
             tokens = search_tokens(cleaned)
+            normalized_ingredient = normalize_ingredient(ingredient) if ingredient.strip() else ""
+            if ingredient.strip() and not normalized_ingredient:
+                raise ValidationError("اسم المادة الفعالة غير صالح")
+            if normalized_ingredient:
+                ingredient_products = select(ProductIngredient.product_id).where(
+                    ProductIngredient.normalized_name.like(f"%{normalized_ingredient}%")
+                )
+                base_query = base_query.where(Product.id.in_(ingredient_products))
+            if form.strip():
+                base_query = base_query.where(Product.form.ilike(f"%{compact_text(form)}%"))
+            if catalog_source and catalog_source != "all":
+                base_query = base_query.where(Product.catalog_source == catalog_source)
+            if trade_status and trade_status != "all":
+                base_query = base_query.where(Product.trade_status == trade_status)
+            if strength.strip():
+                strength_text = compact_text(strength)
+                conditions = [Product.strength.ilike(f"%{normalize_digits(strength_text)}%")]
+                try:
+                    parsed_strength = parse_strength(strength_text)
+                except DrugDataError:
+                    parsed_strength = None
+                if parsed_strength is not None:
+                    conditions.append(
+                        Product.id.in_(
+                            select(ProductIngredient.product_id).where(
+                                ProductIngredient.strength_value
+                                == _to_scaled(parsed_strength.value),
+                                ProductIngredient.strength_unit == parsed_strength.unit,
+                            )
+                        )
+                    )
+                base_query = base_query.where(or_(*conditions))
+            if stock_filter != "all":
+                today_iso = self._clock.today().isoformat()
+                sellable_subquery = (
+                    select(
+                        Batch.product_id.label("product_id"),
+                        func.coalesce(func.sum(Batch.qty_on_hand_base), 0).label("qty"),
+                    )
+                    .where(sellable_condition(today_iso))
+                    .group_by(Batch.product_id)
+                    .subquery()
+                )
+                sellable_qty = func.coalesce(sellable_subquery.c.qty, 0)
+                base_query = base_query.outerjoin(
+                    sellable_subquery, sellable_subquery.c.product_id == Product.id
+                )
+                if stock_filter == "low":
+                    base_query = base_query.where(
+                        Product.min_stock_base > Quantity.zero(),
+                        sellable_qty <= Product.min_stock_base,
+                    )
+                elif stock_filter == "out":
+                    base_query = base_query.where(sellable_qty <= Quantity.zero())
+                else:
+                    dormant_days = max(
+                        1, int(str(get_setting(session, "dashboard.dormant_days", 60)))
+                    )
+                    start = (self._clock.today() - timedelta(days=dormant_days)).isoformat()
+                    recent_sales = (
+                        select(SaleItem.product_id.label("product_id"))
+                        .join(Sale, Sale.id == SaleItem.sale_id)
+                        .where(
+                            Sale.status == "posted",
+                            Sale.business_date >= start,
+                        )
+                        .group_by(SaleItem.product_id)
+                        .subquery()
+                    )
+                    base_query = base_query.outerjoin(
+                        recent_sales, recent_sales.c.product_id == Product.id
+                    ).where(
+                        sellable_qty > Quantity.zero(),
+                        recent_sales.c.product_id.is_(None),
+                    )
+            query = base_query
             if tokens:
                 barcode_products = select(Barcode.product_id).where(Barcode.barcode == cleaned)
                 token_conditions = []
@@ -229,82 +312,48 @@ class CatalogService:
                         )
                     token_conditions.append(or_(*options))
                 query = query.where(or_(Product.id.in_(barcode_products), and_(*token_conditions)))
-            normalized_ingredient = normalize_ingredient(ingredient) if ingredient.strip() else ""
-            if ingredient.strip() and not normalized_ingredient:
-                raise ValidationError("اسم المادة الفعالة غير صالح")
-            if normalized_ingredient:
-                ingredient_products = select(ProductIngredient.product_id).where(
-                    ProductIngredient.normalized_name.like(f"%{normalized_ingredient}%")
-                )
-                query = query.where(Product.id.in_(ingredient_products))
-            if form.strip():
-                query = query.where(Product.form.ilike(f"%{compact_text(form)}%"))
-            if catalog_source and catalog_source != "all":
-                query = query.where(Product.catalog_source == catalog_source)
-            if trade_status and trade_status != "all":
-                query = query.where(Product.trade_status == trade_status)
-            if strength.strip():
-                strength_text = compact_text(strength)
-                conditions = [Product.strength.ilike(f"%{normalize_digits(strength_text)}%")]
-                try:
-                    parsed_strength = parse_strength(strength_text)
-                except DrugDataError:
-                    parsed_strength = None
-                if parsed_strength is not None:
-                    conditions.append(
-                        Product.id.in_(
-                            select(ProductIngredient.product_id).where(
-                                ProductIngredient.strength_value
-                                == _to_scaled(parsed_strength.value),
-                                ProductIngredient.strength_unit == parsed_strength.unit,
-                            )
+            products = list(
+                session.scalars(query.order_by(Product.name_ar).limit(limit)).all()
+            )
+            if tokens and len(products) < min(limit, FUZZY_FEW_RESULTS):
+                fuzzy_tokens = fuzzy_query_tokens(tokens)
+                if fuzzy_tokens:
+                    existing_ids = {product.id for product in products}
+                    fuzzy_rows = session.execute(
+                        base_query.with_only_columns(
+                            Product.id,
+                            Product.search_name_ar,
+                            Product.search_name_en,
+                            Product.search_scientific,
+                            Product.search_code,
                         )
-                    )
-                query = query.where(or_(*conditions))
-            if stock_filter != "all":
-                today_iso = self._clock.today().isoformat()
-                sellable_subquery = (
-                    select(
-                        Batch.product_id.label("product_id"),
-                        func.coalesce(func.sum(Batch.qty_on_hand_base), 0).label("qty"),
-                    )
-                    .where(sellable_condition(today_iso))
-                    .group_by(Batch.product_id)
-                    .subquery()
-                )
-                sellable_qty = func.coalesce(sellable_subquery.c.qty, 0)
-                query = query.outerjoin(
-                    sellable_subquery, sellable_subquery.c.product_id == Product.id
-                )
-                if stock_filter == "low":
-                    query = query.where(
-                        Product.min_stock_base > Quantity.zero(),
-                        sellable_qty <= Product.min_stock_base,
-                    )
-                elif stock_filter == "out":
-                    query = query.where(sellable_qty <= Quantity.zero())
-                else:
-                    dormant_days = max(
-                        1, int(str(get_setting(session, "dashboard.dormant_days", 60)))
-                    )
-                    start = (self._clock.today() - timedelta(days=dormant_days)).isoformat()
-                    recent_sales = (
-                        select(SaleItem.product_id.label("product_id"))
-                        .join(Sale, Sale.id == SaleItem.sale_id)
-                        .where(
-                            Sale.status == "posted",
-                            Sale.business_date >= start,
+                    ).all()
+                    matcher = FuzzyMatcher(fuzzy_tokens)
+                    scored: list[tuple[float, int]] = []
+                    for row in fuzzy_rows:
+                        product_id, name_ar, name_en, scientific, code = row
+                        if product_id in existing_ids:
+                            continue
+                        score = matcher.score_folded((name_ar, name_en, scientific, code))
+                        if score >= FUZZY_THRESHOLD:
+                            scored.append((score, int(product_id)))
+                    scored.sort(key=lambda item: (-item[0], item[1]))
+                    remaining = max(0, limit - len(products))
+                    selected_ids = [
+                        product_id
+                        for _score, product_id in scored[: min(remaining, FUZZY_MAX_RESULTS)]
+                    ]
+                    if selected_ids:
+                        score_by_id = {
+                            product_id: score for score, product_id in scored
+                        }
+                        fuzzy_products = list(
+                            session.scalars(
+                                base_query.where(Product.id.in_(selected_ids))
+                            ).all()
                         )
-                        .group_by(SaleItem.product_id)
-                        .subquery()
-                    )
-                    query = query.outerjoin(
-                        recent_sales, recent_sales.c.product_id == Product.id
-                    ).where(
-                        sellable_qty > Quantity.zero(),
-                        recent_sales.c.product_id.is_(None),
-                    )
-            products = session.scalars(query.order_by(Product.name_ar).limit(limit)).all()
+                        fuzzy_products.sort(key=lambda p: (-score_by_id[p.id], p.id))
+                        products.extend(fuzzy_products)
             category_names = {
                 category.id: category.name_ar
                 for category in session.scalars(select(Category)).all()
@@ -361,7 +410,8 @@ class CatalogService:
         if not cleaned:
             return []
         limit = max(1, min(limit, 20))
-        folded_query = " ".join(search_tokens(cleaned))
+        tokens = search_tokens(cleaned)
+        folded_query = " ".join(tokens)
         if not folded_query:
             return []
         with self._db.read() as session:
@@ -372,7 +422,7 @@ class CatalogService:
             # correlated subquery that would run for every catalogue row.
             ingredient_ids: set[int] = set()
             token_ingredient_ids: dict[str, list[int]] = {}
-            for token in search_tokens(cleaned):
+            for token in tokens:
                 key = normalize_ingredient(token)
                 if len(key) < 3:
                     token_ingredient_ids[token] = []
@@ -405,7 +455,7 @@ class CatalogService:
             ).all()
             candidates: dict[int, Product] = {product.id: product for product in exact_matches}
             token_conditions = []
-            for token in search_tokens(cleaned):
+            for token in tokens:
                 options = [
                     folded_contains(Product.search_name_ar, token),
                     folded_contains(Product.search_name_en, token),
@@ -433,6 +483,49 @@ class CatalogService:
                     product.name_ar,
                 )
             )
+            if len(products) < min(limit, FUZZY_FEW_RESULTS):
+                fuzzy_tokens = fuzzy_query_tokens(tokens)
+                if fuzzy_tokens:
+                    existing_ids = {product.id for product in products}
+                    fuzzy_rows = session.execute(
+                        select(
+                            Product.id,
+                            Product.search_name_ar,
+                            Product.search_name_en,
+                            Product.search_scientific,
+                            Product.search_code,
+                        ).where(
+                            Product.is_active.is_(True),
+                            Product.trade_status == "active",
+                        )
+                    ).all()
+                    matcher = FuzzyMatcher(fuzzy_tokens)
+                    scored: list[tuple[float, int]] = []
+                    for row in fuzzy_rows:
+                        product_id, name_ar, name_en, scientific, code = row
+                        if product_id in existing_ids:
+                            continue
+                        score = matcher.score_folded((name_ar, name_en, scientific, code))
+                        if score >= FUZZY_THRESHOLD:
+                            scored.append((score, int(product_id)))
+                    scored.sort(key=lambda item: (-item[0], item[1]))
+                    remaining = max(0, min(limit, FUZZY_MAX_RESULTS) - len(products))
+                    selected_ids = [
+                        product_id for _score, product_id in scored[:remaining]
+                    ]
+                    if selected_ids:
+                        score_by_id = {
+                            product_id: score for score, product_id in scored
+                        }
+                        fuzzy_products = list(
+                            session.scalars(
+                                select(Product).where(Product.id.in_(selected_ids))
+                            ).all()
+                        )
+                        fuzzy_products.sort(
+                            key=lambda product: (-score_by_id[product.id], product.id)
+                        )
+                        products.extend(fuzzy_products)
             products = products[:limit]
             product_ids = [product.id for product in products]
             units = session.scalars(
