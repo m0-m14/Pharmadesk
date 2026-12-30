@@ -14,7 +14,9 @@ recording is always a separate, explicit action.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from dataclasses import dataclass
+
+from PySide6.QtCore import QDate, QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -27,19 +29,24 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from pharmadesk.application.dto import (
+    ProductDetail,
+    QuickOpeningLineInput,
     StocktakeConflictRow,
     StocktakeLineRow,
     StocktakeScanTarget,
     StocktakeSessionDetail,
     StocktakeSessionRow,
 )
+from pharmadesk.application.errors import NotFoundError, ValidationError
 from pharmadesk.application.permissions import (
+    CATALOGUE_EDIT,
     CATALOGUE_READ,
     INVENTORY_ADJUST,
     INVENTORY_STOCKTAKE,
@@ -63,7 +70,7 @@ from pharmadesk.domain.stocktake import reason_label
 from pharmadesk.ui.formatting import money_text, qty_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.pages.inventory import OpeningBatchDialog, OpeningImportDialog
-from pharmadesk.ui.responsive import make_flow_bar, set_expanding
+from pharmadesk.ui.responsive import fit_dialog, make_flow_bar, set_expanding
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -78,6 +85,7 @@ from pharmadesk.ui.widgets import (
     confirm,
     danger_button,
     fill_table,
+    fit_table_columns,
     ghost_button,
     info,
     primary_button,
@@ -151,6 +159,15 @@ CONFLICT_HEADERS = [
     "المعدود",
     "الفرق",
     "آخر حركة",
+]
+QUICK_HEADERS = [
+    "الصنف",
+    "الباركود",
+    "الوحدة",
+    "الكمية",
+    "تاريخ الصلاحية",
+    "التشغيلة (تلقائي)",
+    "إجراء",
 ]
 
 
@@ -267,6 +284,60 @@ class RecountDialog(FormDialog):
         self.form_host.addLayout(form)
 
 
+class QuickUnknownBarcodeDialog(QDialog):
+    """Offer the two quick actions for a barcode missing from the catalogue."""
+
+    def __init__(self, code: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.code = code
+        self.choice: str | None = None
+        self.setWindowTitle("باركود غير موجود")
+        self.setModal(True)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+        heading = QLabel("الباركود غير موجود في الكتالوج")
+        heading.setObjectName("SectionTitle")
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        detail = QLabel(
+            f"الباركود: {code}\nاختر ربطه بصنف موجود أو إضافة صنف جديد فورًا ثم متابعة الجرد السريع."  # noqa: RUF001
+        )
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        buttons = make_flow_bar()
+        self.link_button = primary_button("ربط بصنف موجود")
+        self.link_button.clicked.connect(lambda: self._choose("link"))
+        buttons.addWidget(self.link_button)
+        self.create_button = success_button("إضافة صنف جديد فورًا")
+        self.create_button.clicked.connect(lambda: self._choose("create"))
+        buttons.addWidget(self.create_button)
+        self.cancel_button = ghost_button("إلغاء")
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel_button)
+        buttons.addStretch(1)
+        layout.addWidget(buttons)
+        fit_dialog(self, preferred=QSize(580, 230))
+
+    def _choose(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+@dataclass
+class _QuickEntry:
+    product_id: int
+    product_name: str
+    barcode: str
+    unit_name: str
+    quantity: Quantity
+    expiry_date: str
+    batch_preview: str
+    qty_edit: QuantityEdit | None = None
+    expiry_edit: IsoDateEdit | None = None
+
+
 class StocktakePage(BasePage):
     def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
         super().__init__(container, parent)
@@ -275,6 +346,9 @@ class StocktakePage(BasePage):
         self._selected_batch_id: int | None = None
         self._scope_names: dict[int, str] = {}
         self._manufacturer_names: dict[int, str] = {}
+        self._quick_entries: list[_QuickEntry] = []
+        self.quick_mode_index = 0
+        self.strict_mode_index = 1
         self._build()
 
     @property
@@ -285,7 +359,7 @@ class StocktakePage(BasePage):
     def _build(self) -> None:
         header = PageHeader(
             "الجرد الفعلي",
-            "لقطة مخزون مجمّدة، عد أعمى، مراجعة فروق، ثم ترحيل واحد لا يقبل التجزئة",
+            "جرد سريع بالباركود لرصيد أول المدة، أو جرد صارم بلقطة مجمّدة وعد أعمى ومراجعة فروق",
         )
         self.opening_button = primary_button("إضافة رصيد أول المدة / تشغيلة جديدة")
         self.opening_button.clicked.connect(self._opening_batch)
@@ -304,11 +378,89 @@ class StocktakePage(BasePage):
         header.add_action(self.refresh_button)
         self.root.addWidget(header)
 
+        self.modes = QTabWidget()
+        self.quick_mode_index = self.modes.addTab(self._build_quick_view(), "جرد سريع")
+        self.strict_mode_index = self.modes.addTab(self._build_strict_view(), "جرد صارم")
+        self.modes.setCurrentIndex(self.strict_mode_index)
+        self.modes.currentChanged.connect(self._mode_changed)
+        self.root.addWidget(self.modes, 1)
+
+    def _build_quick_view(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(10)
+
+        scan_card = Card()
+        self.quick_hint = QLabel(
+            "امسح باركود أي صنف من الكتالوج لإضافته فورًا بكمية 1 — "
+            "والمسح المتكرر يزيد الكمية تلقائيًا. يمكنك تعديل الكمية وتاريخ الصلاحية مباشرة، "
+            "ورقم التشغيلة يُولَّد تلقائيًا (OPEN-YYYYMMDD)."
+        )
+        self.quick_hint.setObjectName("Muted")
+        self.quick_hint.setWordWrap(True)
+        scan_card.body.addWidget(self.quick_hint)
+
+        scan_row = make_flow_bar()
+        scan_row.addWidget(QLabel("الباركود / البحث"))
+        self.quick_input = QLineEdit()
+        self.quick_input.setPlaceholderText("امسح الباركود أو اكتب الاسم/الكود ثم Enter")
+        self.quick_input.setClearButtonEnabled(True)
+        self.quick_input.setMinimumWidth(260)
+        set_expanding(self.quick_input)
+        self.quick_input.returnPressed.connect(self._quick_submit)
+        scan_row.addWidget(self.quick_input, 1)
+        self.quick_scan_button = primary_button("إضافة / بحث")
+        self.quick_scan_button.clicked.connect(self._quick_submit)
+        scan_row.addWidget(self.quick_scan_button)
+        scan_card.body.addWidget(scan_row)
+        layout.addWidget(scan_card)
+
+        actions = make_flow_bar()
+        self.quick_commit_button = success_button("اعتماد وحفظ الكميات")
+        self.quick_commit_button.clicked.connect(self._commit_quick_opening)
+        actions.addWidget(self.quick_commit_button)
+        self.quick_clear_button = ghost_button("تفريغ القائمة")
+        self.quick_clear_button.clicked.connect(self._clear_quick_entries)
+        actions.addWidget(self.quick_clear_button)
+        actions.addStretch(1)
+        layout.addWidget(actions)
+
+        self.quick_summary = QLabel("لم تُضف أصناف بعد — امسح باركودًا للبدء.")
+        self.quick_summary.setObjectName("Muted")
+        self.quick_summary.setWordWrap(True)
+        layout.addWidget(self.quick_summary)
+
+        self.quick_table = QTableWidget()
+        configure_table(self.quick_table, QUICK_HEADERS, stretch=(0,))
+        layout.addWidget(self.quick_table, 1)
+        self.quick_empty_label = QLabel(
+            "قائمة الجرد السريع فارغة. امسح باركودًا أو ابحث عن صنف لإضافته بكمية 1."
+        )
+        self.quick_empty_label.setObjectName("Muted")
+        self.quick_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.quick_empty_label.setWordWrap(True)
+        layout.addWidget(self.quick_empty_label)
+        return page
+
+    def _build_strict_view(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(8)
+        hint = QLabel(
+            "الطريقة الحالية كاملة: لقطة مخزون مجمّدة، عد أعمى، مراجعة فروق، "
+            "ثم ترحيل واحد لا يقبل التجزئة."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.views = QTabWidget()
         self.views.addTab(self._build_list_view(), "قائمة الجلسات")
         self.views.addTab(self._build_detail_view(), "مساحة العمل")
-        self.root.addWidget(self.views, 1)
+        layout.addWidget(self.views, 1)
         self.views.setCurrentIndex(0)
+        return page
 
     def _build_list_view(self) -> QWidget:
         page = QWidget()
@@ -563,12 +715,43 @@ class StocktakePage(BasePage):
         self.opening_button.setEnabled(can_open_stock)
         self.opening_import_button.setVisible(can_open_stock)
         self.opening_import_button.setEnabled(can_open_stock)
-        self.new_button.setVisible(self.actor.can(INVENTORY_STOCKTAKE))
-        self.new_button.setEnabled(self.actor.can(INVENTORY_STOCKTAKE))
+        self._update_action_visibility()
+        self._update_quick_permissions()
         self._load_sessions()
         self.tabs.setTabVisible(self.review_tab_index, self.actor.can(INVENTORY_STOCKTAKE_POST))
         if self._session_id is not None:
             self._load_detail(self._session_id)
+
+    def _mode_changed(self, index: int) -> None:
+        self._update_action_visibility()
+        if index == self.quick_mode_index:
+            self._focus_quick_input()
+            self.notify(
+                "وضع الجرد السريع: امسح الباركود لإضافة الأصناف وتوليد التشغيلات تلقائيًا."
+            )
+        else:
+            self.notify("وضع الجرد الصارم: اللقطة المجمّدة والعد الأعمى ومراجعة الفروق كما هي.")
+
+    def _update_action_visibility(self) -> None:
+        actor = self.actor
+        strict = self.modes.currentIndex() == self.strict_mode_index
+        can_stock = actor.can(INVENTORY_STOCKTAKE)
+        self.new_button.setVisible(strict and can_stock)
+        self.new_button.setEnabled(strict and can_stock)
+        self.open_button.setVisible(strict)
+        self.refresh_button.setVisible(True)
+
+    def _update_quick_permissions(self) -> None:
+        can_adjust = self.actor.can(INVENTORY_ADJUST)
+        self.quick_input.setEnabled(can_adjust)
+        self.quick_scan_button.setEnabled(can_adjust)
+        self.quick_commit_button.setVisible(can_adjust)
+        if not can_adjust:
+            self.quick_hint.setText(
+                "الجرد السريع يتطلب صلاحية تسوية المخزون. "
+                "استخدم «جرد صارم» إذا كانت لديك صلاحية الجرد الفعلي."
+            )
+        self._update_quick_summary()
 
     def _opening_batch(self) -> None:
         dialog = OpeningBatchDialog(self.container, self)
@@ -589,6 +772,374 @@ class StocktakePage(BasePage):
             if result.error_count:
                 message += f" تم تجاهل {result.error_count} صف بها أخطاء أو تكرار."
             self.notify(message)
+
+    # ------------------------------------------------------------- quick mode
+    def _quick_permission_warning(self) -> None:
+        warning(
+            self,
+            "صلاحية غير كافية",
+            "الجرد السريع يتطلب صلاحية تسوية المخزون.",
+        )
+
+    def _focus_quick_input(self) -> None:
+        if self.modes.currentIndex() == self.quick_mode_index and self.quick_input.isEnabled():
+            self.quick_input.setFocus()
+
+    @staticmethod
+    def _quick_expiry_default() -> str:
+        return QDate.currentDate().addYears(2).toString("yyyy-MM-dd")
+
+    @staticmethod
+    def _quick_batch_preview() -> str:
+        return f"OPEN-{QDate.currentDate().toString('yyyyMMdd')}"
+
+    @staticmethod
+    def _detail_barcode(detail: ProductDetail) -> str:
+        for barcode_row in detail.barcodes:
+            if barcode_row.is_primary:
+                return barcode_row.barcode
+        return detail.barcodes[0].barcode if detail.barcodes else ""
+
+    @staticmethod
+    def _looks_like_barcode(text: str) -> bool:
+        cleaned = text.strip()
+        return (
+            cleaned.startswith("(")
+            or cleaned.startswith("]C1")
+            or (cleaned.isdigit() and len(cleaned) >= 4)
+            or (cleaned.startswith("01") and cleaned.isdigit() and len(cleaned) >= 16)
+        )
+
+    def _quick_submit(self) -> None:
+        text = self.quick_input.text().strip()
+        if not text:
+            return
+        self.quick_input.clear()
+        self._quick_accept_input(text)
+        self._focus_quick_input()
+
+    def _quick_accept_input(self, text: str) -> None:
+        code = text.strip()
+        if not code:
+            return
+        if not self.actor.can(INVENTORY_ADJUST):
+            self._quick_permission_warning()
+            return
+        if self._looks_like_barcode(code):
+            self._quick_scan_barcode(code)
+            return
+        ok, results = attempt_value(
+            self,
+            lambda: self.container.catalog.quick_search(
+                actor=self.actor, text=code, limit=1
+            ),
+        )
+        if ok and results:
+            suggestion = results[0]
+            self._quick_add_product(
+                suggestion.product_id, barcode=suggestion.barcode or code
+            )
+            return
+        try:
+            match = self.container.catalog.find_by_barcode(code, actor=self.actor)
+        except NotFoundError:
+            self._quick_unknown_barcode(code)
+            return
+        except ValidationError:
+            warning(self, "لم يتم العثور على صنف", f"لا يوجد صنف مطابق لـ «{code}».")
+            return
+        except Exception as exc:
+            show_exception(self, exc)
+            return
+        self._quick_add_product(match.product_id, barcode=match.barcode or code)
+
+    def _quick_scan_barcode(self, code: str) -> None:
+        try:
+            match = self.container.catalog.find_by_barcode(code, actor=self.actor)
+        except NotFoundError:
+            self._quick_unknown_barcode(code)
+            return
+        except ValidationError as exc:
+            ok, results = attempt_value(
+                self,
+                lambda: self.container.catalog.quick_search(
+                    actor=self.actor, text=code, limit=1
+                ),
+            )
+            if ok and results:
+                self._quick_add_product(
+                    results[0].product_id, barcode=results[0].barcode or code
+                )
+                return
+            warning(self, "باركود غير صالح", str(exc))
+            return
+        except Exception as exc:
+            show_exception(self, exc)
+            return
+        self._quick_add_product(match.product_id, barcode=match.barcode or code)
+
+    def _quick_add_product(self, product_id: int, *, barcode: str = "") -> bool:
+        if not self.actor.can(INVENTORY_ADJUST):
+            self._quick_permission_warning()
+            return False
+        ok, detail = attempt_value(
+            self,
+            lambda: self.container.catalog.get_product(product_id, actor=self.actor),
+        )
+        if not ok or detail is None:
+            return False
+        self._sync_quick_entries()
+        for entry in self._quick_entries:
+            if entry.product_id != product_id:
+                continue
+            entry.quantity = entry.quantity + Quantity("1")
+            if entry.qty_edit is not None:
+                entry.qty_edit.blockSignals(True)
+                entry.qty_edit.set_quantity(entry.quantity)
+                entry.qty_edit.blockSignals(False)
+            if barcode:
+                entry.barcode = barcode
+                row = self._quick_entries.index(entry)
+                barcode_item = self.quick_table.item(row, 1)
+                if barcode_item is not None:
+                    barcode_item.setText(barcode)
+                    barcode_item.setToolTip(barcode)
+            self._update_quick_summary()
+            self.notify(
+                f"تمت زيادة كمية {detail.name_ar} إلى {qty_text(entry.quantity)}."
+            )
+            return True
+        entry = _QuickEntry(
+            product_id=detail.id,
+            product_name=detail.name_ar,
+            barcode=barcode or self._detail_barcode(detail),
+            unit_name=detail.base_unit_name,
+            quantity=Quantity("1"),
+            expiry_date=self._quick_expiry_default(),
+            batch_preview=self._quick_batch_preview(),
+        )
+        self._quick_entries.append(entry)
+        self._render_quick_table()
+        self.notify(f"تمت إضافة {detail.name_ar} بكمية 1.")
+        return True
+
+    def _sync_quick_entries(self, *, strict: bool = False) -> None:
+        for entry in self._quick_entries:
+            if entry.qty_edit is not None:
+                try:
+                    entry.quantity = entry.qty_edit.quantity()
+                except Exception as exc:
+                    if strict:
+                        raise ValueError(
+                            f"كمية غير صالحة للصنف «{entry.product_name}»"
+                        ) from exc
+            if entry.expiry_edit is not None:
+                entry.expiry_date = entry.expiry_edit.iso()
+
+    def _render_quick_table(self) -> None:
+        table = self.quick_table
+        table.setRowCount(0)
+        for row, entry in enumerate(self._quick_entries):
+            table.insertRow(row)
+            values: dict[int, str] = {
+                0: entry.product_name,
+                1: entry.barcode or "—",
+                2: entry.unit_name or "—",
+                5: entry.batch_preview,
+            }
+            for column, text in values.items():
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(text)
+                table.setItem(row, column, item)
+            qty_edit = QuantityEdit()
+            qty_edit.set_quantity(entry.quantity)
+            qty_edit.setMinimumWidth(64)
+            qty_edit.setMaximumWidth(96)
+            qty_edit.textChanged.connect(self._update_quick_summary)
+            table.setCellWidget(row, 3, qty_edit)
+            expiry_edit = IsoDateEdit()
+            expiry_edit.setMinimumWidth(112)
+            expiry_edit.set_iso(entry.expiry_date)
+            expiry_edit.dateChanged.connect(self._update_quick_summary)
+            table.setCellWidget(row, 4, expiry_edit)
+            remove_button = danger_button("حذف")
+            remove_button.setMinimumWidth(64)
+            remove_button.clicked.connect(
+                lambda _checked=False, item=entry: self._remove_quick_entry(item)
+            )
+            table.setCellWidget(row, 6, remove_button)
+            entry.qty_edit = qty_edit
+            entry.expiry_edit = expiry_edit
+        fit_table_columns(table, recompute=True)
+        self._update_quick_summary()
+
+    def _update_quick_summary(self) -> None:
+        entries = self._quick_entries
+        if not entries:
+            self.quick_summary.setText("لم تُضف أصناف بعد — امسح باركودًا للبدء.")
+        else:
+            total = Quantity.zero()
+            readable = 0
+            for entry in entries:
+                try:
+                    qty = (
+                        entry.qty_edit.quantity()
+                        if entry.qty_edit is not None
+                        else entry.quantity
+                    )
+                except Exception:
+                    continue
+                total = total + qty
+                readable += 1
+            extra = ""
+            if readable != len(entries):
+                extra = f" — راجع الكميات ({readable}/{len(entries)} مقروءة)"
+            self.quick_summary.setText(
+                f"{len(entries)} صنف — إجمالي الكمية {qty_text(total)}{extra} — "
+                "التشغيلات تلقائية (OPEN-YYYYMMDD)."
+            )
+        can_adjust = self.actor.can(INVENTORY_ADJUST)
+        has_entries = bool(entries)
+        self.quick_commit_button.setEnabled(can_adjust and has_entries)
+        self.quick_clear_button.setEnabled(can_adjust and has_entries)
+        self.quick_empty_label.setVisible(not has_entries)
+
+    def _remove_quick_entry(self, entry: _QuickEntry) -> None:
+        if entry not in self._quick_entries:
+            return
+        self._sync_quick_entries()
+        self._quick_entries.remove(entry)
+        self._render_quick_table()
+        self.notify(f"تم حذف {entry.product_name} من قائمة الجرد السريع.")
+
+    def _clear_quick_entries(self) -> None:
+        if not self._quick_entries:
+            return
+        self._quick_entries.clear()
+        self._render_quick_table()
+        self._focus_quick_input()
+        self.notify("تم تفريغ قائمة الجرد السريع.")
+
+    def _quick_unknown_barcode(self, code: str) -> None:
+        dialog = QuickUnknownBarcodeDialog(code, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.choice is None:
+            self._focus_quick_input()
+            return
+        if dialog.choice == "link":
+            self._quick_link_barcode(code)
+        elif dialog.choice == "create":
+            self._quick_create_product(code)
+        self._focus_quick_input()
+
+    def _quick_link_barcode(self, code: str) -> None:
+        if not self.actor.can(CATALOGUE_EDIT):
+            warning(
+                self,
+                "صلاحية غير كافية",
+                "ربط الباركود بصنف موجود يتطلب صلاحية تعديل الكتالوج.",
+            )
+            return
+        from pharmadesk.ui.pages.pos import ProductPickerDialog
+
+        picker = ProductPickerDialog(
+            self.container, parent=self, title="ربط الباركود بصنف موجود"
+        )
+        if (
+            picker.exec() != QDialog.DialogCode.Accepted
+            or picker.selected_product_id is None
+        ):
+            return
+        product_id = picker.selected_product_id
+        ok, detail = attempt_value(
+            self,
+            lambda: self.container.catalog.get_product(product_id, actor=self.actor),
+        )
+        if not ok or detail is None:
+            return
+        unit_id = picker.selected_unit_id
+        if unit_id is None or not any(unit.id == unit_id for unit in detail.units):
+            if not detail.units:
+                warning(self, "ربط الباركود", "الصنف المختار لا يحتوي على وحدات.")
+                return
+            default_unit = next(
+                (unit for unit in detail.units if unit.is_default_sale), detail.units[0]
+            )
+            unit_id = default_unit.id
+        if not attempt(
+            self,
+            lambda: self.container.catalog.add_barcode(
+                self.actor, product_id=product_id, unit_id=unit_id, code=code
+            ),
+        ):
+            return
+        if self._quick_add_product(product_id, barcode=code):
+            self.notify(f"تم ربط الباركود {code} وإضافته إلى الجرد السريع.")
+
+    def _quick_create_product(self, code: str) -> None:
+        if not self.actor.can(CATALOGUE_EDIT):
+            warning(
+                self,
+                "صلاحية غير كافية",
+                "إضافة صنف جديد تتطلب صلاحية تعديل الكتالوج.",
+            )
+            return
+        from pharmadesk.ui.pages.products import ProductDialog
+
+        dialog = ProductDialog(self.container, self, initial_barcode=code)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.product_id is None:
+            return
+        self._quick_add_product(dialog.product_id, barcode=code)
+
+    def _commit_quick_opening(self) -> None:
+        if not self.actor.can(INVENTORY_ADJUST):
+            self._quick_permission_warning()
+            return
+        if not self._quick_entries:
+            warning(self, "قائمة الجرد السريع فارغة", "امسح باركود صنف واحد على الأقل أولًا.")
+            return
+        try:
+            self._sync_quick_entries(strict=True)
+        except Exception as exc:
+            warning(self, "كمية غير صالحة", str(exc))
+            return
+        for entry in self._quick_entries:
+            if entry.quantity <= Quantity.zero():
+                warning(
+                    self,
+                    "كمية غير صالحة",
+                    f"كمية الصنف «{entry.product_name}» يجب أن تكون أكبر من صفر.",
+                )
+                return
+        lines = [
+            QuickOpeningLineInput(
+                product_id=entry.product_id,
+                quantity=entry.quantity,
+                expiry_date=entry.expiry_date,
+            )
+            for entry in self._quick_entries
+        ]
+        ok, results = attempt_value(
+            self,
+            lambda: self.container.inventory.commit_quick_opening(
+                self.actor, lines=lines, note="جرد سريع بالباركود"
+            ),
+        )
+        if not ok or results is None:
+            return
+        count = len(results)
+        total = Quantity.sum(result.quantity for result in results)
+        preview = "، ".join(f"{result.product_name}: {result.batch_no}" for result in results[:3])
+        if count > 3:
+            preview += f" … (+{count - 3})"
+        self._quick_entries.clear()
+        self._render_quick_table()
+        self.refresh()
+        self._focus_quick_input()
+        self.notify(
+            f"تم اعتماد {count} صنفًا ({qty_text(total)}) كرصيد أول المدة / تعديل جرد — "
+            f"التشغيلات: {preview}"
+        )
 
     def focus_on(self, payload: object) -> None:
         if isinstance(payload, int):
@@ -724,6 +1275,7 @@ class StocktakePage(BasePage):
         self._session_id = session_id
         self._selected_batch_id = None
         self.batch_picker.setVisible(False)
+        self.modes.setCurrentIndex(self.strict_mode_index)
         self.views.setCurrentIndex(1)
         self._load_detail(session_id)
 
@@ -981,7 +1533,13 @@ class StocktakePage(BasePage):
         self._scan(code)
 
     def handle_scan(self, code: str) -> bool:
-        """Consume a global scan only while a counting session is open."""
+        """Route scans to quick mode, or consume while strict counting is open."""
+        if self.modes.currentIndex() == self.quick_mode_index:
+            if not self.actor.can(INVENTORY_ADJUST):
+                return False
+            self.quick_input.clear()
+            self._quick_accept_input(code)
+            return True
         if self.views.currentIndex() != 1 or self._detail is None:
             return False
         if self._detail.session.status != STATUS_COUNTING:
@@ -1297,6 +1855,7 @@ class StocktakePage(BasePage):
 
 __all__ = [
     "CreateStocktakeDialog",
+    "QuickUnknownBarcodeDialog",
     "ReasonDialog",
     "RecountDialog",
     "StocktakePage",

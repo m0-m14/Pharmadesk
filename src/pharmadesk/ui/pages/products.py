@@ -76,6 +76,8 @@ class ProductDialog(FormDialog):
         container: AppContainer,
         parent: QWidget | None = None,
         detail: ProductDetail | None = None,
+        *,
+        initial_barcode: str = "",
     ) -> None:
         super().__init__("تعديل صنف" if detail else "صنف جديد", parent)
         self.container = container
@@ -100,7 +102,7 @@ class ProductDialog(FormDialog):
         self.price.set_money(detail.retail_price if detail else Money.zero())
         self.price.setEnabled(detail is None)
         self.unit_name = QLineEdit(detail.base_unit_name if detail else "علبة")
-        self.barcode = QLineEdit()
+        self.barcode = QLineEdit(initial_barcode if detail is None else "")
         self.barcode.setPlaceholderText("باركود الوحدة الأساسية (اختياري)")
         self.prescription = QCheckBox("يستلزم روشتة")
         self.prescription.setChecked(detail.is_prescription if detail else False)

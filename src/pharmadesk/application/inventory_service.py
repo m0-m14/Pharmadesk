@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +18,7 @@ from pharmadesk.application.dto import (
     OpeningBalanceImportRow,
     OpeningBalancePreview,
     OpeningBalanceResult,
+    QuickOpeningLineInput,
 )
 from pharmadesk.application.errors import ConflictError, NotFoundError, ValidationError
 from pharmadesk.application.ids import new_uid
@@ -318,6 +320,112 @@ class InventoryService:
                 unit_cost=unit_cost,
                 cost_wac=product.cost_wac,
             )
+
+    def commit_quick_opening(
+        self,
+        actor: Actor,
+        *,
+        lines: Sequence[QuickOpeningLineInput],
+        note: str = "",
+    ) -> tuple[OpeningBalanceResult, ...]:
+        """Post scanned quick-stocktake lines atomically as opening stock.
+
+        Each line creates an opening batch with an automatic ``OPEN-YYYYMMDD``
+        (or suffixed) batch number when none is supplied.  It uses the same
+        posting path as a manual opening batch: stock movement, WAC and audit
+        log only -- never a purchase invoice, supplier ledger or cash movement.
+        """
+        require(actor, INVENTORY_ADJUST)
+        if not lines:
+            raise ValidationError("أضف صنفًا واحدًا على الأقل قبل الاعتماد")
+        cleaned_note = compact_text(note)[:200]
+        results: list[OpeningBalanceResult] = []
+        with self._db.write_transaction() as session:
+            today = self._clock.today()
+            self._check_clock(session, actor, "inventory.opening_balance")
+            seen_products: set[int] = set()
+            reserved: set[tuple[int, str, str]] = set()
+            for line in lines:
+                if line.product_id in seen_products:
+                    raise ValidationError("الصنف مكرر في قائمة الجرد السريع")
+                seen_products.add(line.product_id)
+                if line.quantity <= Quantity.zero():
+                    raise ValidationError("الكمية يجب أن تكون أكبر من صفر")
+                expiry_iso = self._validated_expiry(line.expiry_date, today)
+                product = session.get(Product, line.product_id)
+                if product is None:
+                    raise NotFoundError("الصنف غير موجود")
+                unit_cost = line.unit_cost if line.unit_cost is not None else product.cost_wac
+                if unit_cost < Money.zero():
+                    raise ValidationError("التكلفة لا تكون سالبة")
+                explicit_batch = compact_text(line.batch_no)
+                if explicit_batch:
+                    if len(explicit_batch) > 80:
+                        raise ValidationError("رقم التشغيلة أطول من 80 حرفًا")
+                    batch_no = explicit_batch
+                else:
+                    batch_no = self._auto_opening_batch_no(
+                        session,
+                        product_id=product.id,
+                        expiry_date=expiry_iso,
+                        today=today,
+                        reserved=reserved,
+                    )
+                reserved.add((product.id, batch_no, expiry_iso))
+                reason = "رصيد أول المدة / تعديل جرد — جرد سريع"
+                if cleaned_note:
+                    reason = f"{reason} — {cleaned_note}"
+                batch, product, movement = self._post_opening_batch(
+                    session,
+                    actor,
+                    product_id=product.id,
+                    batch_no=batch_no,
+                    expiry_date=expiry_iso,
+                    quantity=line.quantity,
+                    unit_cost=unit_cost,
+                    today=today,
+                    reason=reason,
+                )
+                results.append(
+                    OpeningBalanceResult(
+                        batch_id=batch.id,
+                        movement_id=movement.id,
+                        product_id=product.id,
+                        product_name=product.name_ar,
+                        batch_no=batch.batch_no,
+                        expiry_date=expiry_iso,
+                        quantity=line.quantity,
+                        unit_cost=unit_cost,
+                        cost_wac=product.cost_wac,
+                    )
+                )
+        return tuple(results)
+
+    @staticmethod
+    def _auto_opening_batch_no(
+        session: Session,
+        *,
+        product_id: int,
+        expiry_date: str,
+        today: date,
+        reserved: set[tuple[int, str, str]],
+    ) -> str:
+        base = f"OPEN-{today.strftime('%Y%m%d')}"
+        candidate = base
+        suffix = 2
+        while True:
+            key = (product_id, candidate, expiry_date)
+            exists = session.scalar(
+                select(Batch.id).where(
+                    Batch.product_id == product_id,
+                    Batch.batch_no == candidate,
+                    Batch.expiry_date == expiry_date,
+                )
+            )
+            if exists is None and key not in reserved:
+                return candidate
+            candidate = f"{base}-{suffix}"
+            suffix += 1
 
     def preview_opening_balance_file(
         self, actor: Actor, *, path: Path

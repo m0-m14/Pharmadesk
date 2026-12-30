@@ -376,6 +376,17 @@ class OpeningBalanceResult:
 
 
 @dataclass(frozen=True, slots=True)
+class QuickOpeningLineInput:
+    """One scanned line of the quick stocktake/opening-balance mode."""
+
+    product_id: int
+    quantity: Quantity
+    expiry_date: str
+    batch_no: str = ""
+    unit_cost: Money | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class OpeningBalanceImportRow:
     row_no: int
     status: str
