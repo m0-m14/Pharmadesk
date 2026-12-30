@@ -583,6 +583,39 @@ class SupplierChoice:
 
 
 @dataclass(frozen=True, slots=True)
+class SupplierOfferRow:
+    """Best recorded discount/cost offer for one (supplier, product) pair.
+
+    Cost fields are ``None`` unless the actor holds ``REPORTS_COST``.
+    ``best_discount_bp`` / ``last_discount_bp`` are basis points (1% = 100).
+    """
+
+    id: int
+    supplier_id: int
+    supplier_name: str
+    product_id: int
+    product_name: str
+    best_discount_bp: int
+    last_discount_bp: int
+    lowest_unit_cost_base: Money | None
+    last_unit_cost_base: Money | None
+    last_purchase_date: str
+    source: str
+    notes: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class SupplierOfferComparison:
+    """All supplier offers for one product, sorted best discount first."""
+
+    product_id: int
+    product_name: str
+    base_unit_name: str
+    offers: tuple[SupplierOfferRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ReplenishmentSuggestion:
     """One product whose registered reorder level is no longer covered.
 
@@ -627,6 +660,13 @@ class ReplenishmentSuggestion:
     open_draft_docs: tuple[str, ...]
     lead_time_days: int = 0
     reorder_target_base: Quantity | None = None
+    best_offer_supplier_id: int | None = None
+    best_offer_supplier_name: str = ""
+    best_offer_discount_bp: int | None = None
+    best_offer_unit_cost_base: Money | None = None
+    best_offer_last_date: str = ""
+    best_offer_source: str = ""
+    offer_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

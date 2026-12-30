@@ -27,8 +27,9 @@ import hashlib
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import text
 
@@ -39,6 +40,7 @@ from pharmadesk.application.backup_service import (
     create_verified_backup_file,
 )
 from pharmadesk.application.ids import new_uid
+from pharmadesk.domain.discount import DISCOUNT_BP_SCALE, MAX_DISCOUNT_BP
 from pharmadesk.domain.text import fold_search_text
 from pharmadesk.infrastructure.persistence.session import (
     APP_VERSION,
@@ -708,6 +710,178 @@ _V13_DDL: tuple[_Statement, ...] = (
 )
 
 
+_V14_DDL: tuple[_Statement, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS supplier_product_offers (
+        id INTEGER NOT NULL,
+        uid VARCHAR(26) NOT NULL,
+        supplier_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        best_discount_bp INTEGER NOT NULL DEFAULT 0,
+        last_discount_bp INTEGER NOT NULL DEFAULT 0,
+        lowest_unit_cost_base INTEGER,
+        last_unit_cost_base INTEGER,
+        last_purchase_date VARCHAR(10) NOT NULL DEFAULT '',
+        last_purchase_invoice_id INTEGER,
+        source VARCHAR(20) NOT NULL DEFAULT 'purchase',
+        notes TEXT NOT NULL DEFAULT '',
+        updated_by INTEGER,
+        updated_at VARCHAR(32) NOT NULL DEFAULT '',
+        created_at VARCHAR(32) NOT NULL DEFAULT '',
+        PRIMARY KEY (id),
+        CONSTRAINT uq_supplier_product_offers_uid UNIQUE (uid),
+        CONSTRAINT uq_supplier_product_offers_supplier_product
+            UNIQUE (supplier_id, product_id),
+        CONSTRAINT ck_supplier_product_offers_best_discount_range
+            CHECK (best_discount_bp >= 0 AND best_discount_bp <= 10000),
+        CONSTRAINT ck_supplier_product_offers_last_discount_range
+            CHECK (last_discount_bp >= 0 AND last_discount_bp <= 10000),
+        FOREIGN KEY(supplier_id) REFERENCES suppliers (id),
+        FOREIGN KEY(product_id) REFERENCES products (id),
+        FOREIGN KEY(last_purchase_invoice_id) REFERENCES purchase_invoices (id),
+        FOREIGN KEY(updated_by) REFERENCES users (id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_supplier_product_offers_product_discount "
+    "ON supplier_product_offers (product_id, best_discount_bp)",
+    "CREATE INDEX IF NOT EXISTS ix_supplier_product_offers_supplier_id "
+    "ON supplier_product_offers (supplier_id)",
+)
+
+
+def _backfill_supplier_product_offers(connection: sqlite3.Connection) -> None:
+    """Build best supplier offers from posted purchase invoice lines.
+
+    The backfill is idempotent and non-destructive: an existing offer for the
+    same (supplier, product) is merged (highest discount, lowest cost, newest
+    invoice date) instead of being duplicated.  Amounts are read directly from
+    the exact integer storage columns; nothing in the source documents changes.
+    """
+    existing = {
+        (int(row[0]), int(row[1])): int(row[2])
+        for row in connection.execute(
+            "SELECT supplier_id, product_id, id FROM supplier_product_offers"
+        ).fetchall()
+    }
+    rows = connection.execute(
+        "SELECT i.supplier_id, pi.product_id, pi.unit_cost_base, pi.qty_base, "
+        "pi.line_discount, pi.line_total, i.invoice_date, i.id "
+        "FROM purchase_items pi "
+        "JOIN purchase_invoices i ON i.id = pi.invoice_id "
+        "WHERE i.status = 'posted' "
+        "ORDER BY i.invoice_date, i.id, pi.id"
+    ).fetchall()
+    merged: dict[tuple[int, int], dict[str, Any]] = {}
+    for (
+        supplier_id,
+        product_id,
+        unit_cost_base,
+        qty_base,
+        line_discount,
+        line_total,
+        invoice_date,
+        invoice_id,
+    ) in rows:
+        key = (int(supplier_id), int(product_id))
+        gross_storage = int(line_total or 0) + int(line_discount or 0)
+        net_storage = Decimal(int(unit_cost_base or 0)) * Decimal(int(qty_base or 0)) / Decimal(
+            1000
+        )
+        if gross_storage <= 0:
+            discount_bp = 0
+        else:
+            raw_bp = (
+                (Decimal(gross_storage) - net_storage)
+                / Decimal(gross_storage)
+                * Decimal(DISCOUNT_BP_SCALE)
+            )
+            discount_bp = max(
+                0,
+                min(MAX_DISCOUNT_BP, int(raw_bp.quantize(Decimal("1"), rounding=ROUND_HALF_UP))),
+            )
+        cost_storage = int(unit_cost_base) if unit_cost_base is not None else None
+        data = merged.get(key)
+        if data is None:
+            merged[key] = {
+                "best_discount_bp": discount_bp,
+                "last_discount_bp": discount_bp,
+                "lowest_cost": cost_storage,
+                "last_cost": cost_storage,
+                "last_date": str(invoice_date or ""),
+                "invoice_id": int(invoice_id),
+            }
+            continue
+        data["best_discount_bp"] = max(int(data["best_discount_bp"]), discount_bp)
+        best_cost = data["lowest_cost"]
+        if cost_storage is not None and (best_cost is None or cost_storage < int(best_cost)):
+            data["lowest_cost"] = cost_storage
+        if str(invoice_date or "") >= str(data["last_date"]):
+            data["last_discount_bp"] = discount_bp
+            data["last_cost"] = cost_storage
+            data["last_date"] = str(invoice_date or "")
+            data["invoice_id"] = int(invoice_id)
+
+    now = utc_now_iso()
+    for (supplier_id, product_id), data in merged.items():
+        offer_id = existing.get((supplier_id, product_id))
+        if offer_id is None:
+            connection.execute(
+                "INSERT INTO supplier_product_offers "
+                "(uid, supplier_id, product_id, best_discount_bp, last_discount_bp, "
+                "lowest_unit_cost_base, last_unit_cost_base, last_purchase_date, "
+                "last_purchase_invoice_id, source, notes, updated_by, updated_at, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'purchase', '', NULL, ?, ?)",
+                (
+                    new_uid(),
+                    supplier_id,
+                    product_id,
+                    int(data["best_discount_bp"]),
+                    int(data["last_discount_bp"]),
+                    data["lowest_cost"],
+                    data["last_cost"],
+                    str(data["last_date"]),
+                    int(data["invoice_id"]),
+                    now,
+                    now,
+                ),
+            )
+            continue
+        connection.execute(
+            "UPDATE supplier_product_offers SET "
+            "best_discount_bp = MAX(best_discount_bp, ?), "
+            "lowest_unit_cost_base = CASE "
+            "WHEN lowest_unit_cost_base IS NULL THEN ? "
+            "WHEN ? IS NULL THEN lowest_unit_cost_base "
+            "WHEN ? < lowest_unit_cost_base THEN ? "
+            "ELSE lowest_unit_cost_base END, "
+            "last_discount_bp = CASE WHEN last_purchase_date <= ? THEN ? "
+            "ELSE last_discount_bp END, "
+            "last_unit_cost_base = CASE WHEN last_purchase_date <= ? THEN ? "
+            "ELSE last_unit_cost_base END, "
+            "last_purchase_invoice_id = CASE WHEN last_purchase_date <= ? THEN ? "
+            "ELSE last_purchase_invoice_id END, "
+            "last_purchase_date = CASE WHEN last_purchase_date <= ? THEN ? "
+            "ELSE last_purchase_date END "
+            "WHERE id = ?",
+            (
+                int(data["best_discount_bp"]),
+                data["lowest_cost"],
+                data["lowest_cost"],
+                data["lowest_cost"],
+                data["lowest_cost"],
+                str(data["last_date"]),
+                int(data["last_discount_bp"]),
+                str(data["last_date"]),
+                data["last_cost"],
+                str(data["last_date"]),
+                int(data["invoice_id"]),
+                str(data["last_date"]),
+                str(data["last_date"]),
+                offer_id,
+            ),
+        )
+
+
 _LEDGER_TO_CREDIT_TRANSACTION_TYPE: dict[str, str] = {
     "opening": "opening",
     "sale": "credit_sale",
@@ -944,6 +1118,7 @@ _STEPS: dict[int, tuple[_Statement, ...]] = {
     10: _V11_DDL,
     11: _V12_DDL,
     12: _V13_DDL,
+    13: _V14_DDL,
 }
 
 _BACKFILLS: dict[int, Callable[[sqlite3.Connection], None]] = {
@@ -952,6 +1127,7 @@ _BACKFILLS: dict[int, Callable[[sqlite3.Connection], None]] = {
     11: _backfill_catalog_sync,
     12: _backfill_tax_and_returns,
     13: _backfill_credit_transactions,
+    14: _backfill_supplier_product_offers,
 }
 
 __all__ = [

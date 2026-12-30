@@ -94,9 +94,9 @@ def test_v3_upgrades_to_v6_preserving_rows(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 3
-        assert result.to_version == 13
-        assert result.applied_versions == (4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
         with upgraded.read() as session:
             product = session.get(Product, product_id)

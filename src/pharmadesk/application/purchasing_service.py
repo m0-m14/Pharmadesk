@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -25,6 +26,8 @@ from pharmadesk.application.dto import (
     PurchaseRow,
     SupplierAccount,
     SupplierAgingRow,
+    SupplierOfferComparison,
+    SupplierOfferRow,
     SupplierPaymentRow,
     SupplierRow,
     SupplierStatement,
@@ -58,6 +61,7 @@ from pharmadesk.domain.credit import (
     overpayment_credit,
     return_excess_credit,
 )
+from pharmadesk.domain.discount import MAX_DISCOUNT_BP, discount_bp_from_values
 from pharmadesk.domain.inventory import is_expired
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.pricing import (
@@ -85,6 +89,7 @@ from pharmadesk.infrastructure.persistence.models import (
     SupplierLedger,
     SupplierPayment,
     SupplierPaymentAllocation,
+    SupplierProductOffer,
     User,
 )
 from pharmadesk.infrastructure.persistence.session import (
@@ -278,6 +283,44 @@ def credit_operation_fingerprint(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _effective_line_discount_bp(item: PurchaseItem) -> int:
+    """Effective discount including both line and invoice-level discounts."""
+    gross = item.line_total + item.line_discount
+    net = Money.rounded(item.unit_cost_base.amount * item.qty_base.amount, places=4)
+    return discount_bp_from_values(gross.amount, net.amount)
+
+
+def _offer_rank(offer: SupplierProductOffer) -> tuple[object, ...]:
+    """Primary offer rank: highest discount, then lowest known cost.
+
+    Callers apply stable pre-sorts (newest ``updated_at`` first, then supplier
+    name) so equal ranks keep the documented tie-break order.
+    """
+    cost = offer.lowest_unit_cost_base
+    return (
+        -int(offer.best_discount_bp or 0),
+        0 if cost is not None else 1,
+        cost.amount if cost is not None else Decimal(0),
+    )
+
+
+def _offer_audit_value(offer: SupplierProductOffer) -> dict[str, object]:
+    return {
+        "supplier_id": offer.supplier_id,
+        "product_id": offer.product_id,
+        "best_discount_bp": offer.best_discount_bp,
+        "last_discount_bp": offer.last_discount_bp,
+        "lowest_unit_cost_base": (
+            str(offer.lowest_unit_cost_base)
+            if offer.lowest_unit_cost_base is not None
+            else None
+        ),
+        "last_purchase_date": offer.last_purchase_date,
+        "source": offer.source,
+        "notes": offer.notes,
+    }
+
+
 @dataclass(slots=True)
 class _PreparedLine:
     """Validated purchase line before invoice-level discount allocation."""
@@ -452,6 +495,199 @@ class PurchasingService:
                     "lead_time_days": lead_time_days,
                 },
             )
+
+    # ------------------------------------------------------- supplier offers
+    def record_supplier_offer(
+        self,
+        actor: Actor,
+        *,
+        supplier_id: int,
+        product_id: int,
+        discount_bp: int,
+        lowest_unit_cost_base: Money | None = None,
+        purchase_date: str | None = None,
+        notes: str = "",
+    ) -> int:
+        """Create or overwrite a manual supplier discount offer."""
+        require(actor, PURCHASES_POST)
+        if (
+            not isinstance(discount_bp, int)
+            or isinstance(discount_bp, bool)
+            or discount_bp < 0
+            or discount_bp > MAX_DISCOUNT_BP
+        ):
+            raise ValidationError("نسبة الخصم يجب أن تكون بين 0% و100%")
+        if lowest_unit_cost_base is not None and lowest_unit_cost_base < Money.zero():
+            raise ValidationError("تكلفة الشراء لا تكون سالبة")
+        if purchase_date:
+            try:
+                day = parse_date_text(purchase_date).isoformat()
+            except ValueError as exc:
+                raise ValidationError(f"تاريخ عرض السعر غير صالح: {purchase_date}") from exc
+        else:
+            day = self._clock.today().isoformat()
+        with self._db.transaction() as session:
+            supplier = session.get(Supplier, supplier_id)
+            if supplier is None:
+                raise NotFoundError("المورد غير موجود")
+            product = session.get(Product, product_id)
+            if product is None:
+                raise NotFoundError("الصنف غير موجود")
+            offer = session.scalar(
+                select(SupplierProductOffer).where(
+                    SupplierProductOffer.supplier_id == supplier_id,
+                    SupplierProductOffer.product_id == product_id,
+                )
+            )
+            before = _offer_audit_value(offer) if offer is not None else None
+            now = utc_now_iso()
+            if offer is None:
+                offer = SupplierProductOffer(
+                    uid=new_uid(),
+                    supplier_id=supplier_id,
+                    product_id=product_id,
+                    created_at=now,
+                )
+                session.add(offer)
+            offer.best_discount_bp = discount_bp
+            offer.last_discount_bp = discount_bp
+            offer.lowest_unit_cost_base = lowest_unit_cost_base
+            offer.last_unit_cost_base = lowest_unit_cost_base
+            offer.last_purchase_date = day
+            offer.last_purchase_invoice_id = None
+            offer.source = "manual"
+            offer.notes = notes.strip()
+            offer.updated_by = actor.user_id
+            offer.updated_at = now
+            session.flush()
+            write_audit(
+                session,
+                actor=actor,
+                action="supplier_offer.update" if before is not None else "supplier_offer.create",
+                entity_type="supplier_product_offer",
+                entity_uid=offer.uid,
+                before=before,
+                after=_offer_audit_value(offer),
+                reason="حفظ عرض خصم مورد",
+            )
+            return offer.id
+
+    def delete_supplier_offer(self, actor: Actor, offer_id: int) -> None:
+        require(actor, PURCHASES_POST)
+        with self._db.transaction() as session:
+            offer = session.get(SupplierProductOffer, offer_id)
+            if offer is None:
+                raise NotFoundError("عرض المورد غير موجود")
+            before = _offer_audit_value(offer)
+            write_audit(
+                session,
+                actor=actor,
+                action="supplier_offer.delete",
+                entity_type="supplier_product_offer",
+                entity_uid=offer.uid,
+                before=before,
+                reason="حذف عرض خصم مورد",
+            )
+            session.delete(offer)
+
+    def list_supplier_offers(
+        self,
+        actor: Actor,
+        *,
+        product_id: int | None = None,
+        supplier_id: int | None = None,
+        text: str = "",
+    ) -> list[SupplierOfferRow]:
+        require(actor, PURCHASES_READ)
+        show_cost = actor.can(REPORTS_COST)
+        with self._db.read() as session:
+            query = (
+                select(
+                    SupplierProductOffer,
+                    Supplier.name,
+                    Product.name_ar,
+                )
+                .join(Supplier, Supplier.id == SupplierProductOffer.supplier_id)
+                .join(Product, Product.id == SupplierProductOffer.product_id)
+            )
+            if product_id is not None:
+                query = query.where(SupplierProductOffer.product_id == product_id)
+            if supplier_id is not None:
+                query = query.where(SupplierProductOffer.supplier_id == supplier_id)
+            if text.strip():
+                like = f"%{text.strip()}%"
+                query = query.where(
+                    or_(Product.name_ar.ilike(like), Supplier.name.ilike(like))
+                )
+            rows = list(session.execute(query).all())
+            rows.sort(key=lambda row: str(row[1]))
+            rows.sort(key=lambda row: row[0].updated_at, reverse=True)
+            rows.sort(
+                key=lambda row: (
+                    str(row[2]),
+                    *_offer_rank(row[0]),
+                )
+            )
+            return [
+                self._offer_dto(offer, supplier_name, product_name, show_cost)
+                for offer, supplier_name, product_name in rows
+            ]
+
+    def compare_product_offers(
+        self,
+        actor: Actor,
+        product_id: int,
+    ) -> SupplierOfferComparison:
+        """Return every supplier offer for a product, highest discount first."""
+        require(actor, PURCHASES_READ)
+        show_cost = actor.can(REPORTS_COST)
+        with self._db.read() as session:
+            product = session.get(Product, product_id)
+            if product is None:
+                raise NotFoundError("الصنف غير موجود")
+            rows = list(
+                session.execute(
+                    select(SupplierProductOffer, Supplier.name)
+                    .join(Supplier, Supplier.id == SupplierProductOffer.supplier_id)
+                    .where(SupplierProductOffer.product_id == product_id)
+                ).all()
+            )
+            rows.sort(key=lambda row: str(row[1]))
+            rows.sort(key=lambda row: row[0].updated_at, reverse=True)
+            rows.sort(key=lambda row: _offer_rank(row[0]))
+            offers = tuple(
+                self._offer_dto(offer, supplier_name, product.name_ar, show_cost)
+                for offer, supplier_name in rows
+            )
+            return SupplierOfferComparison(
+                product_id=product.id,
+                product_name=product.name_ar,
+                base_unit_name=product.base_unit_name,
+                offers=offers,
+            )
+
+    @staticmethod
+    def _offer_dto(
+        offer: SupplierProductOffer,
+        supplier_name: str,
+        product_name: str,
+        show_cost: bool,
+    ) -> SupplierOfferRow:
+        return SupplierOfferRow(
+            id=offer.id,
+            supplier_id=offer.supplier_id,
+            supplier_name=supplier_name,
+            product_id=offer.product_id,
+            product_name=product_name,
+            best_discount_bp=offer.best_discount_bp,
+            last_discount_bp=offer.last_discount_bp,
+            lowest_unit_cost_base=offer.lowest_unit_cost_base if show_cost else None,
+            last_unit_cost_base=offer.last_unit_cost_base if show_cost else None,
+            last_purchase_date=offer.last_purchase_date,
+            source=offer.source,
+            notes=offer.notes,
+            updated_at=offer.updated_at,
+        )
 
     # ---------------------------------------------------------- purchase docs
     def list_invoices(
@@ -1298,6 +1534,8 @@ class PurchasingService:
                     product.cost_wac = Money.rounded((old_value + added_value) / new_qty, places=4)
             product.updated_at = utc_now_iso()
 
+        self._record_purchase_offers(session, actor, invoice, items)
+
         invoice.status = "posted"
         invoice.posted_by = actor.user_id
         invoice.posted_at = utc_now_iso()
@@ -1330,6 +1568,67 @@ class PurchasingService:
             after={"status": "posted", "total": str(invoice.total)},
             reason=reason,
         )
+
+    def _record_purchase_offers(
+        self,
+        session: Session,
+        actor: Actor,
+        invoice: PurchaseInvoice,
+        items: Sequence[PurchaseItem],
+    ) -> None:
+        """Merge posted purchase lines into the best-offer table.
+
+        This hook is part of posting, so its updates share the invoice
+        transaction and never add a second audit row (``purchase.post`` already
+        records the document).  Highest discount and lowest cost are kept;
+        "last" values follow the newest invoice date.
+        """
+        now = utc_now_iso()
+        cache: dict[tuple[int, int], SupplierProductOffer] = {}
+        for item in items:
+            key = (invoice.supplier_id, item.product_id)
+            offer = cache.get(key)
+            if offer is None:
+                offer = session.scalar(
+                    select(SupplierProductOffer).where(
+                        SupplierProductOffer.supplier_id == invoice.supplier_id,
+                        SupplierProductOffer.product_id == item.product_id,
+                    )
+                )
+                if offer is None:
+                    offer = SupplierProductOffer(
+                        uid=new_uid(),
+                        supplier_id=invoice.supplier_id,
+                        product_id=item.product_id,
+                        best_discount_bp=0,
+                        last_discount_bp=0,
+                        lowest_unit_cost_base=None,
+                        last_unit_cost_base=None,
+                        last_purchase_date="",
+                        last_purchase_invoice_id=None,
+                        source="purchase",
+                        notes="",
+                        updated_by=None,
+                        updated_at=now,
+                        created_at=now,
+                    )
+                    session.add(offer)
+                cache[key] = offer
+            discount_bp = _effective_line_discount_bp(item)
+            cost = item.unit_cost_base
+            offer.best_discount_bp = max(int(offer.best_discount_bp or 0), discount_bp)
+            lowest = offer.lowest_unit_cost_base
+            if lowest is None or cost < lowest:
+                offer.lowest_unit_cost_base = cost
+            if invoice.invoice_date >= (offer.last_purchase_date or ""):
+                offer.last_discount_bp = discount_bp
+                offer.last_unit_cost_base = cost
+                offer.last_purchase_date = invoice.invoice_date
+                offer.last_purchase_invoice_id = invoice.id
+                offer.source = "purchase"
+            offer.updated_by = actor.user_id
+            offer.updated_at = now
+        session.flush()
 
     def list_purchase_returns(
         self,

@@ -30,6 +30,7 @@ from pharmadesk.application.dto import (
     PurchaseRow,
     SupplierAccount,
     SupplierAgingRow,
+    SupplierOfferRow,
     SupplierRow,
     SupplierStatement,
 )
@@ -37,6 +38,7 @@ from pharmadesk.application.ids import new_uid
 from pharmadesk.application.permissions import (
     CASH_MOVEMENT,
     PURCHASES_POST,
+    REPORTS_COST,
     SUPPLIER_PAYMENT_CREATE,
     SUPPLIER_STATEMENT_EXPORT,
 )
@@ -46,9 +48,16 @@ from pharmadesk.application.purchasing_service import (
     statement_entry_label,
 )
 from pharmadesk.bootstrap.container import AppContainer
+from pharmadesk.domain.discount import discount_bp_from_text, discount_bp_text
 from pharmadesk.domain.money import Money
-from pharmadesk.ui.formatting import money_text, parse_money
+from pharmadesk.ui.formatting import (
+    money_text,
+    offer_source_text,
+    parse_money,
+    unit_money_text,
+)
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.pages.pos import ProductPickerDialog
 from pharmadesk.ui.responsive import configure_splitter, make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
@@ -62,6 +71,7 @@ from pharmadesk.ui.widgets import (
     attempt_value,
     configure_table,
     confirm,
+    danger_button,
     fill_table,
     ghost_button,
     info,
@@ -624,6 +634,316 @@ class SupplierCreditRefundDialog(FormDialog):
             self.accept()
 
 
+class SupplierOfferDialog(FormDialog):
+    """Create or overwrite a manual supplier discount offer."""
+
+    def __init__(
+        self,
+        container: AppContainer,
+        parent: QWidget | None = None,
+        offer: SupplierOfferRow | None = None,
+        *,
+        supplier_id: int | None = None,
+    ) -> None:
+        super().__init__(
+            "تعديل عرض مورد" if offer is not None else "عرض سعر مورد جديد",
+            parent,
+        )
+        self.container = container
+        self.offer = offer
+        self.saved = False
+        self.product_id: int | None = offer.product_id if offer is not None else None
+        self.product_name: str = offer.product_name if offer is not None else ""
+        self.resize(620, 480)
+        form = QFormLayout()
+
+        self.supplier = QComboBox()
+        selected_supplier = (
+            supplier_id
+            if supplier_id is not None
+            else (offer.supplier_id if offer is not None else None)
+        )
+        ok, suppliers = attempt_value(
+            self,
+            lambda: container.purchasing.list_suppliers(
+                actor=container.require_actor()
+            ),
+        )
+        if ok and suppliers is not None:
+            for supplier in suppliers:
+                self.supplier.addItem(supplier.name, supplier.id)
+        if selected_supplier is not None:
+            index = self.supplier.findData(selected_supplier)
+            if index >= 0:
+                self.supplier.setCurrentIndex(index)
+        if offer is not None:
+            self.supplier.setEnabled(False)
+        form.addRow("المورد *", self.supplier)
+
+        product_row = make_flow_bar()
+        self.product_label = QLabel(self.product_name or "لم يتم اختيار صنف")
+        self.product_label.setWordWrap(True)
+        self.product_button = ghost_button("اختيار صنف")
+        self.product_button.clicked.connect(self._pick_product)
+        if offer is not None:
+            self.product_button.setVisible(False)
+        product_row.addWidget(self.product_label, 1)
+        product_row.addWidget(self.product_button)
+        form.addRow("الصنف *", product_row)
+
+        self.discount = QLineEdit(
+            discount_bp_text(offer.best_discount_bp) if offer is not None else ""
+        )
+        self.discount.setPlaceholderText("مثال: 22 أو 12.5")
+        self.discount.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        form.addRow("نسبة الخصم % *", self.discount)
+
+        self.cost = MoneyEdit()
+        if offer is not None and offer.lowest_unit_cost_base is not None:
+            self.cost.set_money(offer.lowest_unit_cost_base)
+        self.cost.setPlaceholderText("اختياري — لكل وحدة أساسية")
+        form.addRow("أقل تكلفة شراء", self.cost)
+
+        self.offer_date = IsoDateEdit()
+        if offer is not None and offer.last_purchase_date:
+            self.offer_date.set_iso(offer.last_purchase_date)
+        form.addRow("تاريخ العرض", self.offer_date)
+
+        self.notes = QLineEdit(offer.notes if offer is not None else "")
+        form.addRow("ملاحظات", self.notes)
+        hint = QLabel(
+            "يُستخدم الخصم الأعلى أولًا عند ترتيب الموردين في تخطيط المشتريات. "
+            "ترك التكلفة فارغة يعني الاعتماد على نسبة الخصم فقط."
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        form.addRow("", hint)
+        self.form_host.addLayout(form)
+        self.discount.setFocus()
+
+    def _pick_product(self) -> None:
+        picker = ProductPickerDialog(
+            self.container, "", self, title="اختيار صنف لعرض السعر"
+        )
+        if picker.exec() and picker.selected_product_id is not None:
+            self.product_id = picker.selected_product_id
+            self.product_name = picker.selected_product_name
+            self.product_label.setText(self.product_name)
+
+    def on_accept(self) -> None:
+        supplier_id = self.supplier.currentData()
+        if supplier_id is None:
+            warning(self, "عرض المورد", "اختر المورد")
+            return
+        product_id = self.product_id
+        if product_id is None:
+            warning(self, "عرض المورد", "اختر الصنف")
+            return
+        try:
+            discount_bp = discount_bp_from_text(self.discount.text())
+        except Exception:
+            warning(
+                self,
+                "عرض المورد",
+                "نسبة الخصم يجب أن تكون رقمًا بين 0 و100 (مثال: 22 أو 12.5)",
+            )
+            return
+        try:
+            cost = self.cost.money() if self.cost.text().strip() else None
+        except Exception as exc:
+            warning(self, "عرض المورد", str(exc))
+            return
+        ok = attempt(
+            self,
+            lambda: self.container.purchasing.record_supplier_offer(
+                self.container.require_actor(),
+                supplier_id=int(supplier_id),
+                product_id=product_id,
+                discount_bp=discount_bp,
+                lowest_unit_cost_base=cost,
+                purchase_date=self.offer_date.iso(),
+                notes=self.notes.text(),
+            ),
+        )
+        if ok:
+            self.saved = True
+            self.accept()
+
+
+class SupplierOffersDialog(FormDialog):
+    """Browse, filter and manage manual supplier discount offers."""
+
+    def __init__(
+        self,
+        container: AppContainer,
+        parent: QWidget | None = None,
+        *,
+        supplier_id: int | None = None,
+    ) -> None:
+        super().__init__("عروض أسعار الموردين", parent)
+        self.container = container
+        self._rows: list[SupplierOfferRow] = []
+        self.show_cost = container.require_actor().can(REPORTS_COST)
+        self.resize(1040, 620)
+
+        toolbar = make_flow_bar()
+        toolbar.addWidget(QLabel("المورد"))
+        self.supplier_filter = QComboBox()
+        self.supplier_filter.setMinimumWidth(180)
+        self.supplier_filter.addItem("كل الموردين", None)
+        ok, suppliers = attempt_value(
+            self,
+            lambda: container.purchasing.list_suppliers(
+                actor=container.require_actor()
+            ),
+        )
+        if ok and suppliers is not None:
+            for supplier in suppliers:
+                self.supplier_filter.addItem(supplier.name, supplier.id)
+        if supplier_id is not None:
+            index = self.supplier_filter.findData(supplier_id)
+            if index >= 0:
+                self.supplier_filter.setCurrentIndex(index)
+        self.supplier_filter.currentIndexChanged.connect(lambda _index: self.refresh())
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("ابحث باسم الصنف أو المورد")
+        self.search.setMinimumWidth(200)
+        set_expanding(self.search)
+        self.search.textChanged.connect(lambda _text: self.refresh())
+        refresh_button = ghost_button("تحديث")
+        refresh_button.clicked.connect(self.refresh)
+        toolbar.addWidget(self.supplier_filter)
+        toolbar.addWidget(self.search, 1)
+        toolbar.addWidget(refresh_button)
+        self.form_host.addWidget(toolbar)
+
+        actions = make_flow_bar()
+        self.add_button = primary_button("عرض جديد")
+        self.add_button.clicked.connect(self._add)
+        self.edit_button = ghost_button("تعديل")
+        self.edit_button.clicked.connect(self._edit)
+        self.delete_button = danger_button("حذف")
+        self.delete_button.clicked.connect(self._delete)
+        actions.addWidget(self.add_button)
+        actions.addWidget(self.edit_button)
+        actions.addWidget(self.delete_button)
+        actions.addStretch(1)
+        self.form_host.addWidget(actions)
+        can_post = container.require_actor().can(PURCHASES_POST)
+        self.add_button.setVisible(can_post)
+        self.edit_button.setVisible(can_post)
+        self.delete_button.setVisible(can_post)
+
+        self.summary = QLabel("")
+        self.summary.setObjectName("Muted")
+        self.summary.setWordWrap(True)
+        self.form_host.addWidget(self.summary)
+
+        self._headers = ["المورد", "الصنف", "أفضل خصم", "آخر خصم"]
+        if self.show_cost:
+            self._headers.append("أقل تكلفة شراء")
+        self._headers.extend(["آخر شراء", "المصدر", "ملاحظات"])
+        self.table = QTableWidget()
+        configure_table(
+            self.table,
+            self._headers,
+            stretch=(1, len(self._headers) - 1),
+        )
+        self.table.doubleClicked.connect(lambda _index: self._edit())
+        self.form_host.addWidget(self.table, 1)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("إغلاق")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setVisible(False)
+        self.refresh()
+
+    def refresh(self) -> None:
+        ok, rows = attempt_value(
+            self,
+            lambda: self.container.purchasing.list_supplier_offers(
+                self.container.require_actor(),
+                supplier_id=self.supplier_filter.currentData(),
+                text=self.search.text(),
+            ),
+        )
+        if not ok or rows is None:
+            return
+        self._rows = list(rows)
+        display: list[list[str]] = []
+        for offer in self._rows:
+            values = [
+                offer.supplier_name,
+                offer.product_name,
+                discount_bp_text(offer.best_discount_bp),
+                discount_bp_text(offer.last_discount_bp),
+            ]
+            if self.show_cost:
+                values.append(
+                    unit_money_text(offer.lowest_unit_cost_base)
+                    if offer.lowest_unit_cost_base is not None
+                    else "—"
+                )
+            values.extend(
+                [
+                    offer.last_purchase_date or "—",
+                    offer_source_text(offer.source),
+                    offer.notes or "—",
+                ]
+            )
+            display.append(values)
+        fill_table(
+            self.table,
+            display,
+            row_ids=[offer.id for offer in self._rows],
+        )
+        self.summary.setText(
+            f"عدد العروض: {len(self._rows)} — مرتبة حسب الصنف ثم أعلى خصم."
+        )
+
+    def _selected_offer(self) -> SupplierOfferRow | None:
+        offer_id = selected_id(self.table)
+        if offer_id is None:
+            warning(self, "عروض الأسعار", "اختر عرضًا من القائمة")
+            return None
+        return next((row for row in self._rows if row.id == offer_id), None)
+
+    def _add(self) -> None:
+        supplier_id = self.supplier_filter.currentData()
+        dialog = SupplierOfferDialog(
+            self.container,
+            self,
+            supplier_id=int(supplier_id) if supplier_id is not None else None,
+        )
+        if dialog.exec() and dialog.saved:
+            self.refresh()
+
+    def _edit(self) -> None:
+        offer = self._selected_offer()
+        if offer is None:
+            return
+        dialog = SupplierOfferDialog(self.container, self, offer)
+        if dialog.exec() and dialog.saved:
+            self.refresh()
+
+    def _delete(self) -> None:
+        offer = self._selected_offer()
+        if offer is None:
+            return
+        if not confirm(
+            self,
+            "حذف عرض سعر",
+            f"حذف عرض {offer.supplier_name} للصنف «{offer.product_name}» "
+            f"(خصم {discount_bp_text(offer.best_discount_bp)})؟",
+        ):
+            return
+        ok = attempt(
+            self,
+            lambda: self.container.purchasing.delete_supplier_offer(
+                self.container.require_actor(), offer.id
+            ),
+        )
+        if ok:
+            self.refresh()
+
+
 class StatementPanel(QWidget):
     """Statement filters, running-balance table, CSV export and printing."""
 
@@ -988,6 +1308,8 @@ class SuppliersPage(BasePage):
         self.statement_button.clicked.connect(self._statement)
         self.aging_button = ghost_button("أعمار الديون")
         self.aging_button.clicked.connect(self._aging)
+        self.offers_button = ghost_button("عروض الأسعار")
+        self.offers_button.clicked.connect(self._offers)
         for button in (
             self.add_button,
             self.edit_button,
@@ -997,6 +1319,7 @@ class SuppliersPage(BasePage):
             self.invoice_button,
             self.statement_button,
             self.aging_button,
+            self.offers_button,
         ):
             header.add_action(button)
         self.root.addWidget(header)
@@ -1462,6 +1785,13 @@ class SuppliersPage(BasePage):
     def _aging(self) -> None:
         SupplierAgingDialog(self.container, self).exec()
 
+    def _offers(self) -> None:
+        SupplierOffersDialog(
+            self.container,
+            self,
+            supplier_id=self._selected_supplier_id(),
+        ).exec()
+
     def focus_on(self, payload: object) -> None:
         if isinstance(payload, int):
             self._select_supplier(payload)
@@ -1473,6 +1803,8 @@ __all__ = [
     "SupplierCreditApplyDialog",
     "SupplierCreditRefundDialog",
     "SupplierDialog",
+    "SupplierOfferDialog",
+    "SupplierOffersDialog",
     "SupplierPaymentDialog",
     "SuppliersPage",
 ]

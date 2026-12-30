@@ -285,7 +285,7 @@ def test_full_day_then_backup_restore_and_operate_on_second_device(
     try:
         restore_message = second.backup.restore_backup(owner, copied, confirmation="استعادة")
         assert "تمت استعادة" in restore_message
-        assert second.db.schema_version() == 13
+        assert second.db.schema_version() == 14
         assert second.db.integrity_check()[0] is True
 
         assert second.catalog.get_product(amox, actor=owner).on_hand == Quantity("12")

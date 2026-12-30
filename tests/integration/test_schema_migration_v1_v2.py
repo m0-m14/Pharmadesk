@@ -197,9 +197,9 @@ def test_v1_upgrades_to_latest_with_verified_backup(
         result = migrate_if_needed(upgraded, paths.backups)
         assert result is not None
         assert result.from_version == 1
-        assert result.to_version == 13
-        assert result.applied_versions == (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert _table_names(upgraded) >= STOCKTAKE_TABLES
         assert upgraded.integrity_check()[0] is True
 
@@ -215,7 +215,7 @@ def test_v1_upgrades_to_latest_with_verified_backup(
         # The migration is recorded once and only once.
         with upgraded.read() as session:
             meta = session.get(AppMeta, "schema_version")
-            assert meta is not None and meta.value == "13"
+            assert meta is not None and meta.value == "14"
             pre = list(
                 session.scalars(select(BackupLog).where(BackupLog.kind == "pre_migration")).all()
             )
@@ -304,8 +304,8 @@ def test_final_integrity_check_failure_rolls_back_and_keeps_v1(
     retried = Database(path)
     try:
         result = migrate_if_needed(retried, paths.backups)
-        assert result is not None and result.to_version == 13
-        assert retried.schema_version() == 13
+        assert result is not None and result.to_version == 14
+        assert retried.schema_version() == 14
         _assert_history_intact(retried, product_id, batch_id)
     finally:
         retried.close()
@@ -359,7 +359,7 @@ def test_restoring_a_v1_archive_auto_upgrades_to_latest(
 
     message = app.backup.restore_backup(actor, archive.path, confirmation="استعادة")
     assert "تمت استعادة" in message
-    assert app.db.schema_version() == 13
+    assert app.db.schema_version() == 14
 
     reopened = Database(path)
     try:
@@ -375,5 +375,5 @@ def test_restoring_a_v1_archive_auto_upgrades_to_latest(
 
 def test_fresh_database_reports_v3(container: object) -> None:
     app = _app(container)
-    assert app.db.schema_version() == 13
+    assert app.db.schema_version() == 14
     assert _table_names(app.db) >= STOCKTAKE_TABLES

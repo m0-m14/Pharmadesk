@@ -44,8 +44,10 @@ from pharmadesk.ui.main_window import (
 )
 from pharmadesk.ui.pages.backup import CreateBackupDialog, RestoreDialog
 from pharmadesk.ui.pages.customers import CustomerDialog
+from pharmadesk.ui.pages.planning import SupplierComparisonDialog
 from pharmadesk.ui.pages.products import ProductDialog
 from pharmadesk.ui.pages.stocktake import QuickUnknownBarcodeDialog
+from pharmadesk.ui.pages.suppliers import SupplierOfferDialog, SupplierOffersDialog
 from pharmadesk.ui.widgets import FormDialog, configure_table
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -466,6 +468,22 @@ def test_core_dialogs_clamp_and_do_not_clip_across_desktops(
         size_bytes=1024,
         sha256="a" * 64,
     )
+    offer_supplier = add_supplier(container, actor, name="مورد حوارات العروض")
+    offer_product = add_product(
+        container, actor, name="صنف حوارات العروض", barcode="121212"
+    )
+    container.purchasing.record_supplier_offer(
+        actor,
+        supplier_id=offer_supplier,
+        product_id=offer_product,
+        discount_bp=2200,
+        lowest_unit_cost_base=Money("78"),
+        purchase_date="2026-12-15",
+        notes="عرض اختبار الاستجابة",
+    )
+    offer_row = container.purchasing.list_supplier_offers(
+        actor, product_id=offer_product
+    )[0]
     factories: list[tuple[str, Callable[[], QDialog]]] = [
         ("LoginDialog", lambda: LoginDialog(container)),
         ("LicenseDialog", lambda: LicenseDialog(container.licensing, actor=actor)),
@@ -477,6 +495,21 @@ def test_core_dialogs_clamp_and_do_not_clip_across_desktops(
         (
             "QuickUnknownBarcodeDialog",
             lambda: QuickUnknownBarcodeDialog("1234567890123"),
+        ),
+        (
+            "SupplierOfferDialog",
+            lambda: SupplierOfferDialog(container, supplier_id=offer_supplier),
+        ),
+        (
+            "SupplierOfferDialogEdit",
+            lambda: SupplierOfferDialog(container, offer=offer_row),
+        ),
+        ("SupplierOffersDialog", lambda: SupplierOffersDialog(container)),
+        (
+            "SupplierComparisonDialog",
+            lambda: SupplierComparisonDialog(
+                container, offer_product, "صنف حوارات العروض"
+            ),
         ),
     ]
 

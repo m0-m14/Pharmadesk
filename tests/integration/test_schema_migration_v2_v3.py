@@ -210,9 +210,9 @@ def test_v2_upgrades_to_latest_preserving_history(
         result = migrate_if_needed(upgraded, paths.backups)
         assert result is not None
         assert result.from_version == 2
-        assert result.to_version == 13
-        assert result.applied_versions == (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
 
         ok, message, manifest = verify_backup_archive(Path(result.backup_path), paths.backups)

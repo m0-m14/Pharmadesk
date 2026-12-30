@@ -195,9 +195,9 @@ def test_v11_to_v12_adds_tax_columns_and_backfills_taxable_total(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 11
-        assert result.to_version == 13
-        assert result.applied_versions == (12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
         assert migrate_if_needed(upgraded, workspace.backups) is None
     finally:
@@ -267,7 +267,7 @@ def test_v11_to_v12_adds_tax_columns_and_backfills_taxable_total(
     assert _rows(path, "SELECT DISTINCT tax_total FROM sale_returns") == [(0,)]
     assert _rows(path, "SELECT DISTINCT tax_amount FROM sale_return_items") == [(0,)]
     assert _rows(path, "SELECT sale_return_id FROM payments") == [(None,), (None,)]
-    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == int(snapshots["audit_count"]) + 2
+    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == int(snapshots["audit_count"]) + 3
     assert (
         int(_scalar(path, "SELECT COUNT(*) FROM backup_log")) == int(snapshots["backup_count"]) + 1
     )
@@ -281,7 +281,7 @@ def test_v11_to_v12_adds_tax_columns_and_backfills_taxable_total(
         ).fetchone()
     finally:
         connection.close()
-    assert latest_audit == ("schema.migrate", "schema", "v12-v13")
+    assert latest_audit == ("schema.migrate", "schema", "v13-v14")
     assert latest_backup == ("pre_migration", 11)
 
 
@@ -335,9 +335,9 @@ def test_v11_to_v12_is_idempotent_when_v12_columns_and_index_already_exist(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 11
-        assert result.to_version == 13
-        assert result.applied_versions == (12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()
@@ -396,9 +396,9 @@ def test_v11_to_v12_skips_existing_tax_category_and_adds_remaining_columns(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 11
-        assert result.to_version == 13
-        assert result.applied_versions == (12, 13)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (12, 13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()

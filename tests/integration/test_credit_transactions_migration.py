@@ -156,9 +156,9 @@ def test_v12_to_v13_backfills_credit_transactions_from_customer_ledger(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 12
-        assert result.to_version == 13
-        assert result.applied_versions == (13,)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
         assert migrate_if_needed(upgraded, workspace.backups) is None
         with upgraded.read() as session:
@@ -203,7 +203,7 @@ def test_v12_to_v13_backfills_credit_transactions_from_customer_ledger(
     } <= _index_names(path)
     assert _foreign_key_violations(path) == []
     assert int(_scalar(path, "SELECT COUNT(*) FROM credit_transactions")) == ledger_count
-    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == audit_count_before + 1
+    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == audit_count_before + 2
     assert int(_scalar(path, "SELECT COUNT(*) FROM backup_log")) == backup_count_before + 1
     connection = sqlite3.connect(str(path))
     try:
@@ -215,7 +215,7 @@ def test_v12_to_v13_backfills_credit_transactions_from_customer_ledger(
         ).fetchone()
     finally:
         connection.close()
-    assert latest_audit == ("schema.migrate", "schema", "v12-v13")
+    assert latest_audit == ("schema.migrate", "schema", "v13-v14")
     assert latest_backup == ("pre_migration", 12)
     archives = sorted(workspace.backups.glob("*.pdbk.zip"))
     assert len(archives) == 1
@@ -253,9 +253,9 @@ def test_v12_to_v13_is_idempotent_when_table_already_contains_rows(
         result = migrate_if_needed(upgraded, workspace.backups)
         assert result is not None
         assert result.from_version == 12
-        assert result.to_version == 13
-        assert result.applied_versions == (13,)
-        assert upgraded.schema_version() == 13
+        assert result.to_version == 14
+        assert result.applied_versions == (13, 14)
+        assert upgraded.schema_version() == 14
         assert upgraded.integrity_check()[0] is True
     finally:
         upgraded.close()
@@ -270,5 +270,5 @@ def test_v12_to_v13_is_idempotent_when_table_already_contains_rows(
     finally:
         connection.close()
     assert after == before
-    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == audit_count_before + 1
+    assert int(_scalar(path, "SELECT COUNT(*) FROM audit_log")) == audit_count_before + 2
     assert _foreign_key_violations(path) == []

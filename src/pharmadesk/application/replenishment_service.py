@@ -63,6 +63,7 @@ from pharmadesk.infrastructure.persistence.models import (
     SaleReturn,
     SaleReturnItem,
     Supplier,
+    SupplierProductOffer,
 )
 from pharmadesk.infrastructure.persistence.session import Database, get_setting
 
@@ -123,6 +124,46 @@ def _last_purchase_rows(
     return latest
 
 
+def _offer_rank(offer: SupplierProductOffer) -> tuple[object, ...]:
+    """Primary offer rank: highest discount, then lowest known cost.
+
+    ``_best_offers_by_product`` pre-sorts by newest ``updated_at`` then
+    supplier name so equal ranks keep that documented tie-break order.
+    """
+    cost = offer.lowest_unit_cost_base
+    return (
+        -int(offer.best_discount_bp or 0),
+        0 if cost is not None else 1,
+        cost.amount if cost is not None else Decimal(0),
+    )
+
+
+def _best_offers_by_product(
+    session: Session, product_ids: list[int]
+) -> dict[int, tuple[SupplierProductOffer, str, int]]:
+    """Return best offer, supplier name and offer count per product."""
+    if not product_ids:
+        return {}
+    rows = list(
+        session.execute(
+            select(SupplierProductOffer, Supplier.name)
+            .join(Supplier, Supplier.id == SupplierProductOffer.supplier_id)
+            .where(SupplierProductOffer.product_id.in_(product_ids))
+        ).all()
+    )
+    grouped: dict[int, list[tuple[SupplierProductOffer, str]]] = {}
+    for offer, supplier_name in rows:
+        grouped.setdefault(int(offer.product_id), []).append((offer, str(supplier_name)))
+    best: dict[int, tuple[SupplierProductOffer, str, int]] = {}
+    for product_id, offers in grouped.items():
+        ordered = sorted(offers, key=lambda pair: str(pair[1]))
+        ordered.sort(key=lambda pair: pair[0].updated_at, reverse=True)
+        ordered.sort(key=lambda pair: _offer_rank(pair[0]))
+        offer, supplier_name = ordered[0]
+        best[product_id] = (offer, supplier_name, len(ordered))
+    return best
+
+
 class ReplenishmentService:
     """Application-layer decision engine for purchase planning."""
 
@@ -180,6 +221,7 @@ class ReplenishmentService:
                 session, product_ids, start=start, today_iso=today_iso
             )
             last_purchases = _last_purchase_rows(session, product_ids)
+            best_offers = _best_offers_by_product(session, product_ids)
             lead_times = self._supplier_lead_times(
                 session, [row[0] for row in last_purchases.values()]
             )
@@ -299,6 +341,10 @@ class ReplenishmentService:
                 if priority is not None and priority_code != priority:
                     continue
 
+                best_offer = best_offers.get(product_id)
+                best_offer_cost: Money | None = None
+                if best_offer is not None and show_cost:
+                    best_offer_cost = best_offer[0].lowest_unit_cost_base
                 rows.append(
                     ReplenishmentSuggestion(
                         product_id=product_id,
@@ -349,6 +395,23 @@ class ReplenishmentService:
                         open_draft_docs=open_docs,
                         lead_time_days=lead_time_days,
                         reorder_target_base=demand_target,
+                        best_offer_supplier_id=(
+                            best_offer[0].supplier_id if best_offer is not None else None
+                        ),
+                        best_offer_supplier_name=(
+                            best_offer[1] if best_offer is not None else ""
+                        ),
+                        best_offer_discount_bp=(
+                            best_offer[0].best_discount_bp if best_offer is not None else None
+                        ),
+                        best_offer_unit_cost_base=best_offer_cost,
+                        best_offer_last_date=(
+                            best_offer[0].last_purchase_date if best_offer is not None else ""
+                        ),
+                        best_offer_source=(
+                            best_offer[0].source if best_offer is not None else ""
+                        ),
+                        offer_count=best_offer[2] if best_offer is not None else 0,
                     )
                 )
 
@@ -738,6 +801,19 @@ class ReplenishmentService:
         product_ids = [line.product_id for line in lines]
         with self._db.read() as session:
             last_purchases = _last_purchase_rows(session, product_ids)
+            supplier_offers = (
+                {
+                    int(offer.product_id): offer
+                    for offer in session.scalars(
+                        select(SupplierProductOffer).where(
+                            SupplierProductOffer.supplier_id == supplier_id,
+                            SupplierProductOffer.product_id.in_(product_ids),
+                        )
+                    ).all()
+                }
+                if product_ids
+                else {}
+            )
             items: list[PurchaseLineInput] = []
             missing_cost: list[str] = []
             for line in lines:
@@ -745,13 +821,16 @@ class ReplenishmentService:
                 unit = session.get(ProductUnit, line.unit_id)
                 if product is None or unit is None or unit.product_id != product.id:
                     raise NotFoundError("أحد الأصناف أو الوحدات المختارة غير موجود")
-                last = last_purchases.get(line.product_id)
-                if last is not None:
-                    unit_cost_base: Money | None = last[3]
-                elif product.cost_wac > Money.zero():
-                    unit_cost_base = product.cost_wac
+                offer = supplier_offers.get(line.product_id)
+                unit_cost_base: Money | None = None
+                if offer is not None and offer.lowest_unit_cost_base is not None:
+                    unit_cost_base = offer.lowest_unit_cost_base
                 else:
-                    unit_cost_base = None
+                    last = last_purchases.get(line.product_id)
+                    if last is not None:
+                        unit_cost_base = last[3]
+                    elif product.cost_wac > Money.zero():
+                        unit_cost_base = product.cost_wac
                 if unit_cost_base is None:
                     missing_cost.append(product.name_ar)
                     continue
@@ -789,6 +868,61 @@ class ReplenishmentService:
             invoice = session.get(PurchaseInvoice, invoice_id)
             doc_no = invoice.doc_no if invoice is not None else ""
         return ReplenishmentDraftResult(invoice_id=invoice_id, doc_no=doc_no)
+
+    def create_drafts_by_best_supplier(
+        self,
+        actor: Actor,
+        *,
+        lines: list[ReplenishmentDraftLine],
+        notes: str = "",
+    ) -> list[ReplenishmentDraftResult]:
+        """Split the selected planning lines into one draft per best supplier.
+
+        Each product is assigned to the supplier with the highest recorded
+        discount (ties: lowest cost, then most recent update, then name).  If
+        any selected product has no recorded supplier offer, no draft is
+        created and the error lists the products that need an offer first.
+        """
+        require(actor, PURCHASES_POST)
+        if not lines:
+            raise ValidationError("اختر صنفًا واحدًا على الأقل لإنشاء مسودة الشراء")
+        product_ids = [line.product_id for line in lines]
+        with self._db.read() as session:
+            best_offers = _best_offers_by_product(session, product_ids)
+            product_names = {
+                int(product_id): str(name)
+                for product_id, name in session.execute(
+                    select(Product.id, Product.name_ar).where(
+                        Product.id.in_(product_ids)
+                    )
+                ).all()
+            }
+        missing = [
+            product_names.get(line.product_id, str(line.product_id))
+            for line in lines
+            if line.product_id not in best_offers
+        ]
+        if missing:
+            names = "، ".join(missing)
+            raise ValidationError(
+                "لا يوجد عرض سعر مورد مسجل لهذه الأصناف: "
+                f"{names}. احفظ عرض سعر مورد أولًا أو أنشئ المسودة يدويًا."
+            )
+        grouped: dict[int, list[ReplenishmentDraftLine]] = {}
+        for line in lines:
+            offer, _supplier_name, _count = best_offers[line.product_id]
+            grouped.setdefault(int(offer.supplier_id), []).append(line)
+        results: list[ReplenishmentDraftResult] = []
+        for supplier_id in sorted(grouped):
+            results.append(
+                self.create_draft(
+                    actor,
+                    supplier_id=supplier_id,
+                    lines=grouped[supplier_id],
+                    notes=notes.strip() or "مسودة تخطيط مجمعة حسب أفضل مورد",
+                )
+            )
+        return results
 
 
 __all__ = ["ReplenishmentService"]

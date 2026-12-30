@@ -8,10 +8,12 @@ the service to create a non-posted draft.
 
 from __future__ import annotations
 
+from PySide6.QtCore import QModelIndex
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -25,15 +27,20 @@ from pharmadesk.application.dto import (
     ReplenishmentDraftResult,
     ReplenishmentPlan,
     ReplenishmentSuggestion,
+    SupplierOfferComparison,
 )
 from pharmadesk.application.permissions import PURCHASES_POST, REPORTS_COST
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.ui.formatting import (
     cost_source_text,
+    discount_bp_text,
     money_text,
+    offer_source_text,
     priority_text,
     qty_text,
+    supplier_offer_text,
+    unit_money_text,
 )
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.responsive import make_flow_bar, set_expanding
@@ -210,6 +217,120 @@ class CreatePlanningDraftDialog(FormDialog):
             self.accept()
 
 
+class SupplierComparisonDialog(FormDialog):
+    """Read-only comparison of all recorded supplier offers for one product.
+
+    Offers are listed highest discount first.  The acquisition-cost column is
+    shown only to actors holding ``REPORTS_COST`` (the service already masks
+    the cost fields for everyone else).  The first row is highlighted as the
+    recommended supplier.
+    """
+
+    def __init__(
+        self,
+        container: AppContainer,
+        product_id: int,
+        product_name: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        title = (
+            f"مقارنة عروض الموردين — {product_name}"
+            if product_name
+            else "مقارنة عروض الموردين"
+        )
+        super().__init__(title, parent)
+        self.container = container
+        self.product_id = product_id
+        self.product_name = product_name
+        self.comparison: SupplierOfferComparison | None = None
+        self.show_cost = container.require_actor().can(REPORTS_COST)
+        self.resize(940, 540)
+
+        self.summary = QLabel("")
+        self.summary.setObjectName("Muted")
+        self.summary.setWordWrap(True)
+        self.form_host.addWidget(self.summary)
+
+        self._headers = ["الترتيب", "المورد", "أفضل خصم", "آخر خصم"]
+        if self.show_cost:
+            self._headers.append("أقل تكلفة شراء")
+        self._headers.extend(["آخر شراء", "المصدر", "ملاحظات"])
+        self.table = QTableWidget()
+        configure_table(
+            self.table,
+            self._headers,
+            stretch=(self._headers.index("المورد"), len(self._headers) - 1),
+        )
+        self.form_host.addWidget(self.table, 1)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("إغلاق")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setVisible(False)
+        self._load()
+
+    def _load(self) -> None:
+        ok, comparison = attempt_value(
+            self,
+            lambda: self.container.purchasing.compare_product_offers(
+                self.container.require_actor(),
+                self.product_id,
+            ),
+        )
+        if ok and isinstance(comparison, SupplierOfferComparison):
+            self.comparison = comparison
+            self.product_name = comparison.product_name
+        self._render()
+
+    def _render(self) -> None:
+        comparison = self.comparison
+        if comparison is None:
+            self.summary.setText("تعذر تحميل عروض الموردين لهذا الصنف.")
+            self.table.setRowCount(0)
+            return
+        if not comparison.offers:
+            self.summary.setText(
+                f"{comparison.product_name}: لا توجد عروض أسعار مسجلة من الموردين بعد."
+            )
+            self.table.setRowCount(0)
+            return
+        best = comparison.offers[0]
+        self.summary.setText(
+            f"{comparison.product_name} ({comparison.base_unit_name}) — "
+            f"عدد الموردين: {len(comparison.offers)} | "
+            f"الأفضل: {supplier_offer_text(best.supplier_name, best.best_discount_bp)}"
+        )
+        rows: list[list[str]] = []
+        for rank, offer in enumerate(comparison.offers, start=1):
+            values = [
+                str(rank),
+                offer.supplier_name,
+                discount_bp_text(offer.best_discount_bp),
+                discount_bp_text(offer.last_discount_bp),
+            ]
+            if self.show_cost:
+                cost_text = (
+                    f"{unit_money_text(offer.lowest_unit_cost_base)} "
+                    f"لكل {comparison.base_unit_name}"
+                    if offer.lowest_unit_cost_base is not None
+                    else "—"
+                )
+                values.append(cost_text)
+            values.extend(
+                [
+                    offer.last_purchase_date or "—",
+                    offer_source_text(offer.source),
+                    offer.notes or "—",
+                ]
+            )
+            rows.append(values)
+        fill_table(self.table, rows)
+        for column in range(self.table.columnCount()):
+            item = self.table.item(0, column)
+            if item is not None:
+                item.setForeground(QColor("#15803d"))
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+
+
 class PlanningPage(BasePage):
     def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
         super().__init__(container, parent)
@@ -217,6 +338,7 @@ class PlanningPage(BasePage):
         self._rows: list[ReplenishmentSuggestion] = []
         self._overrides: dict[int, Quantity] = {}
         self._filters_loaded = False
+        self._last_comparison_dialog: SupplierComparisonDialog | None = None
         self.show_cost = self.actor.can(REPORTS_COST)
 
         header = PageHeader(
@@ -227,9 +349,16 @@ class PlanningPage(BasePage):
         self.create_button.clicked.connect(self._create_draft)
         self.edit_button = ghost_button("تعديل الكمية")
         self.edit_button.clicked.connect(self._edit_quantity)
+        self.group_button = ghost_button("تجميع حسب المورد الأفضل")
+        self.group_button.clicked.connect(self._group_by_best_supplier)
         refresh_button = ghost_button("تحديث")
         refresh_button.clicked.connect(self.refresh)
-        for button in (self.create_button, self.edit_button, refresh_button):
+        for button in (
+            self.create_button,
+            self.edit_button,
+            self.group_button,
+            refresh_button,
+        ):
             header.add_action(button)
         self.root.addWidget(header)
 
@@ -290,7 +419,9 @@ class PlanningPage(BasePage):
             "مدة التوريد",
             "أقرب صلاحية",
             "آخر مورد",
+            "أفضل مورد (الخصم)",
         ]
+        self._offer_column = self._headers.index("أفضل مورد (الخصم)")
         if self.show_cost:
             self._headers.append("التكلفة التقديرية")
         self._headers.append("سبب الاقتراح")
@@ -302,13 +433,17 @@ class PlanningPage(BasePage):
         )
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setMinimumHeight(330)
-        self.table.doubleClicked.connect(lambda _index: self._edit_quantity())
+        self.table.cellClicked.connect(self._cell_clicked)
+        self.table.cellDoubleClicked.connect(self._cell_double_clicked)
         table_card.body.addWidget(self.table)
         self.root.addWidget(table_card, 1)
 
-        self.create_button.setVisible(self.actor.can(PURCHASES_POST))
+        can_post = self.actor.can(PURCHASES_POST)
+        self.create_button.setVisible(can_post)
         self.create_button.setEnabled(False)
         self.edit_button.setEnabled(False)
+        self.group_button.setVisible(can_post)
+        self.group_button.setEnabled(False)
 
     # ---------------------------------------------------------------- filters
     def _filter_changed(self) -> None:
@@ -382,6 +517,14 @@ class PlanningPage(BasePage):
             expiry_text = row.nearest_expiry or "—"
             if row.days_to_expiry is not None:
                 expiry_text += f" ({row.days_to_expiry} يوم)"
+            offer_text = (
+                supplier_offer_text(
+                    row.best_offer_supplier_name, row.best_offer_discount_bp
+                )
+                if row.best_offer_supplier_id is not None
+                and row.best_offer_discount_bp is not None
+                else "—"
+            )
             values = [
                 priority_text(row.priority),
                 row.name,
@@ -395,6 +538,7 @@ class PlanningPage(BasePage):
                 f"{row.lead_time_days} يوم" if row.lead_time_days > 0 else "غير مسجلة",
                 expiry_text,
                 row.last_supplier_name or "—",
+                offer_text,
             ]
             if self.show_cost:
                 values.append(
@@ -437,6 +581,23 @@ class PlanningPage(BasePage):
                         lead_item.toolTip() + "\nهدف تغطية مدة التوريد: "  # noqa: RUF001
                         f"{qty_text(row.reorder_target_base)} {row.base_unit_name}"
                     )
+            offer_item = self.table.item(index, self._offer_column)
+            if offer_item is not None:
+                if row.best_offer_supplier_id is not None:
+                    tooltip = f"عدد الموردين بعروض: {row.offer_count}"
+                    if row.best_offer_last_date:
+                        tooltip += f" | آخر تحديث: {row.best_offer_last_date}"
+                    if self.show_cost and row.best_offer_unit_cost_base is not None:
+                        tooltip += (
+                            " | أقل تكلفة: "
+                            f"{unit_money_text(row.best_offer_unit_cost_base)}"
+                        )
+                    tooltip += "\nانقر على الصنف أو الخلية لعرض مقارنة كل الموردين."  # noqa: RUF001
+                    offer_item.setToolTip(tooltip)
+                else:
+                    offer_item.setToolTip(
+                        "لا يوجد عرض سعر مسجل لهذا الصنف. أضفه من شاشة الموردين."
+                    )
             if self.show_cost:
                 cost_index = len(self._headers) - 2
                 cost_item = self.table.item(index, cost_index)
@@ -453,6 +614,7 @@ class PlanningPage(BasePage):
         has_rows = bool(self._rows)
         self.create_button.setEnabled(has_rows)
         self.edit_button.setEnabled(has_rows)
+        self.group_button.setEnabled(has_rows)
 
     # --------------------------------------------------------------- selection
     def _selected_rows(self) -> list[ReplenishmentSuggestion]:
@@ -474,6 +636,52 @@ class PlanningPage(BasePage):
             self._overrides[row.product_id] = dialog.quantity
             self._render()
             self.notify(f"تم تعديل كمية {row.name} يدويًا قبل إنشاء المسودة")
+
+    def _cell_clicked(self, index: QModelIndex) -> None:
+        if index.column() not in (1, self._offer_column):
+            return
+        if 0 <= index.row() < len(self._rows):
+            self._open_comparison(self._rows[index.row()])
+
+    def _cell_double_clicked(self, index: QModelIndex) -> None:
+        if index.column() not in (1, self._offer_column):
+            self._edit_quantity()
+
+    def _open_comparison(self, row: ReplenishmentSuggestion) -> None:
+        dialog = SupplierComparisonDialog(
+            self.container, row.product_id, row.name, self
+        )
+        self._last_comparison_dialog = dialog
+        dialog.exec()
+
+    def _selected_draft_lines(
+        self, selected: list[ReplenishmentSuggestion]
+    ) -> list[ReplenishmentDraftLine] | None:
+        quantities = {row.product_id: self._quantity_for(row) for row in selected}
+        if any(quantity <= Quantity.zero() for quantity in quantities.values()):
+            warning(
+                self,
+                "مسودة الشراء",
+                "بعض الأصناف المختارة بلا كمية مقترحة؛ عدّل كميتها يدويًا أولًا",
+            )
+            return None
+        lines: list[ReplenishmentDraftLine] = []
+        for row in selected:
+            if row.purchase_unit_id <= 0:
+                warning(
+                    self,
+                    "مسودة الشراء",
+                    f"الصنف «{row.name}» لا يملك وحدة شراء معرفة",
+                )
+                return None
+            lines.append(
+                ReplenishmentDraftLine(
+                    product_id=row.product_id,
+                    unit_id=row.purchase_unit_id,
+                    qty_units=quantities[row.product_id],
+                )
+            )
+        return lines
 
     def _create_draft(self) -> None:
         selected = self._selected_rows()
@@ -507,6 +715,34 @@ class PlanningPage(BasePage):
             self.refresh()
             self.navigate_requested.emit("purchases", result.invoice_id)
 
+    def _group_by_best_supplier(self) -> None:
+        selected = self._selected_rows()
+        if not selected:
+            warning(self, "تجميع حسب المورد الأفضل", "حدد صنفًا واحدًا على الأقل")
+            return
+        lines = self._selected_draft_lines(selected)
+        if lines is None:
+            return
+        ok, results = attempt_value(
+            self,
+            lambda: self.container.replenishment.create_drafts_by_best_supplier(
+                self.actor,
+                lines=lines,
+            ),
+        )
+        if not ok or results is None:
+            return
+        docs = "، ".join(result.doc_no for result in results)
+        info(
+            self,
+            "تجميع حسب المورد الأفضل",
+            f"أُنشئت {len(results)} مسودة شراء غير مرحّلة حسب أعلى خصم مسجل: {docs}. "
+            "لم يتغير المخزون أو رصيد المورد. راجع أرقام التشغيلات قبل الترحيل.",
+        )
+        self.refresh()
+        if results:
+            self.navigate_requested.emit("purchases", results[0].invoice_id)
+
     def focus_on(self, payload: object) -> None:
         if isinstance(payload, str):
             index = self.priority_filter.findData(payload)
@@ -518,4 +754,5 @@ __all__ = [
     "CreatePlanningDraftDialog",
     "PlanningPage",
     "PlanningQuantityDialog",
+    "SupplierComparisonDialog",
 ]

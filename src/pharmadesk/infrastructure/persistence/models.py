@@ -525,6 +525,53 @@ class PurchaseItem(Base):
     batch_id: Mapped[int | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
 
 
+class SupplierProductOffer(Base):
+    """Best recorded purchase offer per (supplier, product).
+
+    Automatic rows are merged from posted purchase invoices; manual rows are
+    entered from the suppliers screen.  ``best_discount_bp`` is the highest
+    observed/entered discount (1% = 100 bp), while ``lowest_unit_cost_base`` is
+    the lowest effective acquisition cost per base unit.
+    """
+
+    __tablename__ = "supplier_product_offers"
+    __table_args__ = (
+        UniqueConstraint(
+            "supplier_id",
+            "product_id",
+            name="uq_supplier_product_offers_supplier_product",
+        ),
+        CheckConstraint(
+            "best_discount_bp >= 0 AND best_discount_bp <= 10000",
+            name="best_discount_range",
+        ),
+        CheckConstraint(
+            "last_discount_bp >= 0 AND last_discount_bp <= 10000",
+            name="last_discount_range",
+        ),
+        Index("ix_supplier_product_offers_product_discount", "product_id", "best_discount_bp"),
+        Index("ix_supplier_product_offers_supplier_id", "supplier_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    uid: Mapped[str] = mapped_column(String(26), nullable=False, unique=True)
+    supplier_id: Mapped[int] = mapped_column(ForeignKey("suppliers.id"), nullable=False)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False)
+    best_discount_bp: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_discount_bp: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lowest_unit_cost_base: Mapped[Money | None] = mapped_column(MoneyType(), nullable=True)
+    last_unit_cost_base: Mapped[Money | None] = mapped_column(MoneyType(), nullable=True)
+    last_purchase_date: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    last_purchase_invoice_id: Mapped[int | None] = mapped_column(
+        ForeignKey("purchase_invoices.id"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="purchase")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+
+
 class SupplierLedger(Base):
     __tablename__ = "supplier_ledger"
     __table_args__ = (Index("ix_supplier_ledger_supplier_ts", "supplier_id", "ts"),)

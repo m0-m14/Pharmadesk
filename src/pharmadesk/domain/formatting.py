@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from pharmadesk.domain.discount import discount_bp_text
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
 
@@ -30,6 +31,18 @@ def qty_text(value: Quantity) -> str:
 
 def percent_text(value: Decimal) -> str:
     return f"{value:.2f}%"
+
+
+def supplier_offer_text(supplier_name: str, discount_bp: int) -> str:
+    """One-line best-offer summary used in planning tables."""
+    return f"{supplier_name} — خصم {discount_bp_text(discount_bp)}"
+
+
+def offer_source_text(source: str) -> str:
+    return {
+        "purchase": "فاتورة شراء",
+        "manual": "إدخال يدوي",
+    }.get(source, source)
 
 
 def direction_text(direction: str) -> str:
@@ -167,9 +180,11 @@ __all__ = [
     "cash_category_text",
     "cost_source_text",
     "direction_text",
+    "discount_bp_text",
     "ledger_entry_text",
     "money_text",
     "movement_type_text",
+    "offer_source_text",
     "payment_text",
     "percent_text",
     "priority_text",
@@ -178,5 +193,6 @@ __all__ = [
     "receipt_source_text",
     "refund_mode_text",
     "status_text",
+    "supplier_offer_text",
     "unit_money_text",
 ]

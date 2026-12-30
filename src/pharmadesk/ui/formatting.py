@@ -14,9 +14,11 @@ from pharmadesk.domain.formatting import (
     cash_category_text,
     cost_source_text,
     direction_text,
+    discount_bp_text,
     ledger_entry_text,
     money_text,
     movement_type_text,
+    offer_source_text,
     payment_text,
     percent_text,
     priority_text,
@@ -25,6 +27,7 @@ from pharmadesk.domain.formatting import (
     receipt_source_text,
     refund_mode_text,
     status_text,
+    supplier_offer_text,
     unit_money_text,
 )
 from pharmadesk.domain.money import Money
@@ -60,9 +63,11 @@ __all__ = [
     "cash_category_text",
     "cost_source_text",
     "direction_text",
+    "discount_bp_text",
     "ledger_entry_text",
     "money_text",
     "movement_type_text",
+    "offer_source_text",
     "parse_money",
     "parse_quantity",
     "payment_text",
@@ -73,5 +78,6 @@ __all__ = [
     "receipt_source_text",
     "refund_mode_text",
     "status_text",
+    "supplier_offer_text",
     "unit_money_text",
 ]
