@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
+    QMargins,
     QParallelAnimationGroup,
     QPropertyAnimation,
     QSize,
@@ -14,7 +16,14 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent, QShortcut
+from PySide6.QtGui import (
+    QCloseEvent,
+    QGuiApplication,
+    QKeySequence,
+    QResizeEvent,
+    QShortcut,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -83,6 +92,7 @@ from pharmadesk.ui.pages.settings import SettingsPage
 from pharmadesk.ui.pages.stocktake import StocktakePage
 from pharmadesk.ui.pages.suppliers import SuppliersPage
 from pharmadesk.ui.pages.users import UsersPage
+from pharmadesk.ui.responsive import FlowBar, set_expanding
 from pharmadesk.ui.theme import SUCCESS, WARNING
 from pharmadesk.ui.widgets import ghost_button
 
@@ -140,8 +150,11 @@ class MainWindow(QMainWindow):
         self._nav_labels: dict[str, str] = {}
         self._current_key = ""
         self._sidebar_mode = "expanded"
+        self._sidebar_preferred_mode = "expanded"
         self._sidebar_auto_compact = False
         self._sidebar_auto_armed = False
+        self._sidebar_manual_expanded = False
+        self._sidebar_initializing = True
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         available = self._available_size()
         initial, minimum = self._window_sizes(available)
@@ -166,6 +179,7 @@ class MainWindow(QMainWindow):
         subtitle = QLabel("إدارة صيدلية — يعمل دون إنترنت")
         subtitle.setObjectName("BrandSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setWordWrap(True)
         self.brand = brand
         self.subtitle = subtitle
         side_layout.addWidget(brand)
@@ -191,46 +205,51 @@ class MainWindow(QMainWindow):
 
         header = QFrame()
         header.setObjectName("HeaderBar")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(18, 10, 18, 10)
-        header_layout.setSpacing(14)
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(0)
+        header_bar = FlowBar(spacing=10, margins=QMargins(14, 8, 14, 8))
+        header_layout.addWidget(header_bar)
         self.sidebar_toggle = ghost_button("☰")
         self.sidebar_toggle.setObjectName("SidebarToggle")
         self.sidebar_toggle.setFixedWidth(42)
         self.sidebar_toggle.setToolTip("إخفاء/إظهار قائمة التنقل (Ctrl+B)")
         self.sidebar_toggle.clicked.connect(self._cycle_sidebar)
-        header_layout.addWidget(self.sidebar_toggle)
+        header_bar.addWidget(self.sidebar_toggle)
         self.pharmacy_label = QLabel("")
         self.pharmacy_label.setObjectName("SectionTitle")
         self.pharmacy_label.setWordWrap(True)
-        header_layout.addWidget(self.pharmacy_label)
-        header_layout.addStretch(1)
+        header_bar.addWidget(self.pharmacy_label)
+        header_bar.addStretch(1)
         self.shift_label = QLabel("")
         self.shift_label.setWordWrap(True)
-        header_layout.addWidget(self.shift_label)
+        header_bar.addWidget(self.shift_label)
         self.clock_label = QLabel("")
         self.clock_label.setObjectName("Muted")
         self.clock_label.setWordWrap(True)
-        header_layout.addWidget(self.clock_label)
+        header_bar.addWidget(self.clock_label)
         self.logout_button = ghost_button("تسجيل الخروج")
         self.logout_button.clicked.connect(self._logout)
-        header_layout.addWidget(self.logout_button)
+        header_bar.addWidget(self.logout_button)
         right_layout.addWidget(header)
 
         self.catalog_banner = QFrame()
         self.catalog_banner.setObjectName("CatalogUpdateBanner")
-        banner_layout = QHBoxLayout(self.catalog_banner)
-        banner_layout.setContentsMargins(18, 8, 18, 8)
-        banner_layout.setSpacing(10)
+        banner_layout = QVBoxLayout(self.catalog_banner)
+        banner_layout.setContentsMargins(0, 0, 0, 0)
+        banner_layout.setSpacing(0)
+        banner_bar = FlowBar(spacing=10, margins=QMargins(18, 8, 18, 8))
+        banner_layout.addWidget(banner_bar)
         self.catalog_banner_label = QLabel("")
         self.catalog_banner_label.setWordWrap(True)
-        banner_layout.addWidget(self.catalog_banner_label, 1)
+        set_expanding(self.catalog_banner_label)
+        banner_bar.addWidget(self.catalog_banner_label)
         self.catalog_banner_button = ghost_button("معاينة التحديث")
         self.catalog_banner_button.clicked.connect(self._open_catalog_update)
-        banner_layout.addWidget(self.catalog_banner_button)
+        banner_bar.addWidget(self.catalog_banner_button)
         self.catalog_banner_dismiss = ghost_button("إخفاء")
         self.catalog_banner_dismiss.clicked.connect(self._clear_catalog_banner)
-        banner_layout.addWidget(self.catalog_banner_dismiss)
+        banner_bar.addWidget(self.catalog_banner_dismiss)
         self.catalog_banner.setVisible(False)
         right_layout.addWidget(self.catalog_banner)
 
@@ -260,6 +279,8 @@ class MainWindow(QMainWindow):
         except Exception:
             saved_mode = "expanded"
         self._apply_sidebar_mode(saved_mode, animate=False, persist=False)
+        self._sidebar_initializing = False
+        self._adapt_sidebar_to_width(self.width())
 
         self.router = BarcodeRouter(container.scanner_config(), self)
         self.router.scanned.connect(self._on_scan)
@@ -295,14 +316,23 @@ class MainWindow(QMainWindow):
     def _window_sizes(available: QSize) -> tuple[QSize, QSize]:
         """Fit the window to the real desktop, including high-DPI scaling.
 
-        At 125%/150% on a 1366x768 laptop the logical desktop is smaller than
-        1200x720, so a fixed minimum would push content off-screen.  The pages
-        themselves scroll vertically inside their wrappers.
+        The minimum stays modest (960x640 when the desktop allows it) and is
+        clamped to the logical usable desktop, so 1366x768 at 150% or a
+        1024x768 screen never receives a window larger than the screen.  The
+        initial geometry uses 94% of the usable desktop (leaving taskbar and
+        decoration room) and scales up on large monitors; the application then
+        opens the window maximized for day-to-day work.
         """
-        width = max(640, available.width())
-        height = max(480, available.height() - 32)
-        initial = QSize(min(1440, width), min(900, height))
-        minimum = QSize(min(1200, width), min(720, height))
+        usable_width = max(640, available.width())
+        usable_height = max(480, available.height() - 32)
+        minimum = QSize(
+            min(960, usable_width),
+            min(640, usable_height),
+        )
+        initial = QSize(
+            max(minimum.width(), min(usable_width, int(usable_width * 0.94))),
+            max(minimum.height(), min(usable_height, int(usable_height * 0.94))),
+        )
         return initial, minimum
 
     # ------------------------------------------------------------- navigation
@@ -500,14 +530,26 @@ class MainWindow(QMainWindow):
         index = (
             SIDEBAR_CYCLE.index(self._sidebar_mode) if self._sidebar_mode in SIDEBAR_CYCLE else 0
         )
-        self._sidebar_auto_compact = False
         self._apply_sidebar_mode(SIDEBAR_CYCLE[(index + 1) % len(SIDEBAR_CYCLE)])
 
-    def _apply_sidebar_mode(self, mode: str, *, animate: bool = True, persist: bool = True) -> None:
+    def _apply_sidebar_mode(
+        self,
+        mode: str,
+        *,
+        animate: bool = True,
+        persist: bool = True,
+        auto: bool = False,
+    ) -> None:
         if mode not in SIDEBAR_WIDTHS:
             mode = "expanded"
-        if persist:
+        if not auto:
+            self._sidebar_preferred_mode = mode
             self._sidebar_auto_compact = False
+            if mode == "expanded":
+                if not self._sidebar_initializing and self.width() < SIDEBAR_AUTO_COMPACT_WIDTH:
+                    self._sidebar_manual_expanded = True
+            else:
+                self._sidebar_manual_expanded = False
         self._sidebar_mode = mode
         target = SIDEBAR_WIDTHS[mode]
         expanded = mode == "expanded"
@@ -692,21 +734,38 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("جارٍ تحديث البرنامج...", 0)
         self.close()
 
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-        width = event.size().width()
+    def _adapt_sidebar_to_width(self, width: int) -> None:
         if width >= SIDEBAR_AUTO_COMPACT_WIDTH:
             self._sidebar_auto_armed = True
-            if self._sidebar_auto_compact and self._sidebar_mode == "compact":
+            self._sidebar_manual_expanded = False
+            if self._sidebar_preferred_mode == "expanded" and self._sidebar_auto_compact:
                 self._sidebar_auto_compact = False
-                self._apply_sidebar_mode("expanded", animate=False, persist=False)
+                self._apply_sidebar_mode("expanded", animate=False, persist=False, auto=True)
         elif (
-            self._sidebar_auto_armed
-            and self._sidebar_mode == "expanded"
+            self._sidebar_preferred_mode == "expanded"
             and not self._sidebar_auto_compact
+            and not self._sidebar_manual_expanded
         ):
+            self._sidebar_auto_armed = False
             self._sidebar_auto_compact = True
-            self._apply_sidebar_mode("compact", animate=False, persist=False)
+            self._apply_sidebar_mode("compact", animate=False, persist=False, auto=True)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._adapt_sidebar_to_width(event.size().width())
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ScreenChangeInternal:
+            screen = self.screen() or QGuiApplication.primaryScreen()
+            if screen is not None:
+                _initial, minimum = self._window_sizes(screen.availableGeometry().size())
+                self.setMinimumSize(minimum)
+            self._adapt_sidebar_to_width(self.width())
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._adapt_sidebar_to_width(self.width())
 
     def _logout(self) -> None:
         from pharmadesk.ui.widgets import confirm

@@ -51,12 +51,14 @@ def main() -> int:
     from pharmadesk.infrastructure.persistence.models import Barcode, Sale
     from pharmadesk.infrastructure.persistence.session import local_today_iso
     from pharmadesk.ui.login import LoginDialog
+    from pharmadesk.ui.responsive import configure_high_dpi
     from pharmadesk.ui.theme import apply_theme
 
     root = _production_root()
     paths = WorkspacePaths.production(root)
     paths.ensure_directories()
 
+    configure_high_dpi()
     app = QApplication([sys.argv[0]])
     apply_theme(app)
     rtl = app.layoutDirection() == Qt.LayoutDirection.RightToLeft

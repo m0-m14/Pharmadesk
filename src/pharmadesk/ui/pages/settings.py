@@ -11,9 +11,11 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -30,7 +32,12 @@ from pharmadesk.application.printing.paper import (
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.infrastructure.persistence.session import APP_VERSION
 from pharmadesk.ui.pages.base import BasePage
-from pharmadesk.ui.responsive import make_flow_bar, set_expanding
+from pharmadesk.ui.responsive import (
+    apply_responsive_fields,
+    apply_responsive_forms,
+    make_flow_bar,
+    set_expanding,
+)
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -149,6 +156,8 @@ class SettingsPage(BasePage):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         content = QWidget()
+        content.setMaximumWidth(1080)
+        content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(content)
         layout.setSpacing(12)
         layout.setContentsMargins(0, 0, 8, 0)
@@ -317,8 +326,18 @@ class SettingsPage(BasePage):
         about.body.addWidget(update_note)
         layout.addWidget(about)
         layout.addStretch(1)
+        apply_responsive_fields(content)
+        apply_responsive_forms(content)
 
-        scroll.setWidget(content)
+        host = QWidget()
+        host_layout = QHBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        host_layout.addStretch(1)
+        host_layout.addWidget(content, 20)
+        host_layout.addStretch(1)
+        self.settings_content = content
+        scroll.setWidget(host)
         self.root.addWidget(scroll, 1)
 
         can_admin = self.actor.can(ADMIN_SETTINGS)

@@ -183,3 +183,30 @@ def test_cancelled_login_after_logout_quits_application(
     assert container.logout_calls == 1
     assert app.quit_calls == 1
     assert runner.window is None
+
+
+class MaximizedFakeWindow(FakeWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.maximized = False
+
+    def showMaximized(self) -> None:
+        self.maximized = True
+
+
+def test_accepted_login_opens_main_window_maximized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = RecordingApp()
+    container = FakeContainer()
+    runner = ApplicationRunner(app, container)  # type: ignore[arg-type]
+    created = MaximizedFakeWindow()
+    monkeypatch.setattr(main_module, "LoginDialog", dialog_factory(QDialog.DialogCode.Accepted))
+    monkeypatch.setattr(main_module, "MainWindow", lambda _container: created)
+
+    assert runner.show_login() is True
+    assert runner.window is created
+    assert created.maximized is True
+    assert created.shown is False
+    assert created.raised is True
+    assert created.activated is True

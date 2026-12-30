@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -42,7 +41,7 @@ from pharmadesk.printing.service import (
     PreparedReceipt,
     prepare_receipt,
 )
-from pharmadesk.ui.responsive import fit_dialog
+from pharmadesk.ui.responsive import fit_dialog, make_flow_bar, set_expanding
 
 LOGGER = logging.getLogger("pharmadesk.printing")
 BASE_URL = "https://receipt.pharmadesk.invalid/"
@@ -68,7 +67,8 @@ def _create_web_view(parent: QWidget) -> QWidget:
         ) from exc
     view = QWebEngineView(parent)
     view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-    view.setMinimumHeight(460)
+    view.setMinimumHeight(160)
+    set_expanding(view, vertical=True)
     return view
 
 
@@ -122,8 +122,7 @@ class ReceiptPreviewDialog(QDialog):
         heading.setObjectName("SectionTitle")
         root.addWidget(heading)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        toolbar = make_flow_bar()
         toolbar.addWidget(QLabel("الورق"))
         self.paper_combo = QComboBox()
         for paper in PAPER_CHOICES:
@@ -136,8 +135,9 @@ class ReceiptPreviewDialog(QDialog):
         self.paper_note = QLabel("")
         self.paper_note.setObjectName("Muted")
         self.paper_note.setWordWrap(True)
-        toolbar.addWidget(self.paper_note, 1)
-        root.addLayout(toolbar)
+        set_expanding(self.paper_note)
+        toolbar.addWidget(self.paper_note)
+        root.addWidget(toolbar)
 
         self.canvas = QFrame()
         self.canvas.setStyleSheet(
@@ -157,7 +157,7 @@ class ReceiptPreviewDialog(QDialog):
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
-        buttons = QHBoxLayout()
+        buttons = make_flow_bar()
         self.print_button = QPushButton("طباعة")
         self.print_button.setObjectName("Primary")
         self.print_button.clicked.connect(self._print)
@@ -170,7 +170,7 @@ class ReceiptPreviewDialog(QDialog):
         for button in (self.print_button, self.pdf_button, self.png_button, close_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
-        root.addLayout(buttons)
+        root.addWidget(buttons)
 
     def _refresh_paper_info(self) -> None:
         layout = self.prepared.layout

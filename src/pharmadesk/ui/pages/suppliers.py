@@ -1018,7 +1018,7 @@ class SuppliersPage(BasePage):
         splitter.setObjectName("SuppliersSplitter")
 
         left = Card()
-        left.setMinimumWidth(240)
+        left.setMinimumWidth(150)
         left.body.addWidget(SectionTitle("قائمة الموردين"))
         self.table = QTableWidget()
         configure_table(
@@ -1032,7 +1032,7 @@ class SuppliersPage(BasePage):
         splitter.addWidget(left)
 
         right = QWidget()
-        right.setMinimumWidth(320)
+        right.setMinimumWidth(230)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)

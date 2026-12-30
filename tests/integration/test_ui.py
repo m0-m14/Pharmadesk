@@ -74,9 +74,10 @@ def test_admin_can_open_every_page(window: MainWindow) -> None:
 @pytest.mark.parametrize(
     ("desktop", "expected_min"),
     [
-        ((1366, 768), (1200, 720)),
-        ((1092, 614), (1092, 582)),
+        ((1366, 768), (960, 640)),
+        ((1092, 614), (960, 582)),
         ((910, 512), (910, 480)),
+        ((853, 480), (853, 480)),
     ],
 )
 def test_window_sizes_fit_high_dpi_desktops(

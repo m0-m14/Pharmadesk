@@ -7,7 +7,7 @@ change business data or validation logic.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QMargins, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QMargins, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -33,6 +33,27 @@ from PySide6.QtWidgets import (
 
 _FALLBACK_DESKTOP = QSize(1366, 768)
 _MIN_DIALOG = QSize(360, 260)
+
+
+def configure_high_dpi() -> bool:
+    """Enable fractional High-DPI scaling before any QApplication exists.
+
+    ``PassThrough`` keeps 125%/150%/175% Windows scaling instead of rounding the
+    scale factor to 1x or 2x, so Qt reports logical pixels that match the real
+    usable desktop.  The call must happen before ``QApplication`` creation; it
+    is idempotent and silently returns ``False`` if the application already
+    exists or the running Qt build does not expose the hook.
+    """
+    if QGuiApplication.instance() is not None:
+        return False
+    setter = getattr(QGuiApplication, "setHighDpiScaleFactorRoundingPolicy", None)
+    if setter is None:
+        return False
+    try:
+        setter(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    except (RuntimeError, TypeError, ValueError):  # pragma: no cover - Qt build variant
+        return False
+    return True
 
 
 def available_geometry() -> QRect:
@@ -560,6 +581,66 @@ def apply_responsive_table(
         table.setMaximumHeight(max_height)
 
 
+class _ResponsiveSplitterFilter(QObject):
+    """Reapply a splitter's preferred pane ratios whenever its width changes.
+
+    User drags disable the automatic ratios so a deliberate manual adjustment
+    is preserved; a later programmatic resize keeps the user's proportions.
+    """
+
+    def __init__(self, splitter: QSplitter, ratios: list[float]) -> None:
+        super().__init__(splitter)
+        self._splitter = splitter
+        self._ratios = ratios
+        self._auto = True
+        self._applying = False
+        splitter.splitterMoved.connect(self._on_splitter_moved)
+
+    def set_ratios(self, ratios: list[float]) -> None:
+        self._ratios = ratios
+        self._auto = True
+        self.apply()
+
+    def _on_splitter_moved(self, *_args: object) -> None:
+        if not self._applying:
+            self._auto = False
+
+    def apply(self) -> None:
+        if not self._auto or self._applying:
+            return
+        count = self._splitter.count()
+        width = self._splitter.width()
+        if count < 2 or width <= 0 or len(self._ratios) != count:
+            return
+        handles = max(0, count - 1) * self._splitter.handleWidth()
+        usable = width - handles
+        if usable <= 0:
+            return
+        total_ratio = sum(self._ratios) or 1.0
+        sizes: list[int] = []
+        assigned = 0
+        for index, ratio in enumerate(self._ratios):
+            if index == count - 1:
+                value = max(1, usable - assigned)
+            else:
+                value = max(1, int(usable * ratio / total_ratio))
+                assigned += value
+            sizes.append(value)
+        self._applying = True
+        try:
+            self._splitter.setSizes(sizes)
+        finally:
+            self._applying = False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._splitter and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+        ):
+            self.apply()
+        return super().eventFilter(watched, event)
+
+
 def configure_splitter(
     splitter: QSplitter,
     *,
@@ -567,13 +648,36 @@ def configure_splitter(
     sizes: tuple[int, ...] | None = None,
     collapsible: bool = True,
 ) -> None:
-    """Make master/detail splitters elastic and never larger than the page."""
+    """Make master/detail splitters elastic and never larger than the page.
+
+    The initial pane proportions come from ``sizes`` when supplied (otherwise
+    from ``stretch``) and are reapplied automatically as the enclosing window
+    changes width, so panes stay balanced from small laptops up to 4K monitors.
+    """
     splitter.setChildrenCollapsible(collapsible)
     splitter.setHandleWidth(6)
     for index, factor in enumerate(stretch):
         splitter.setStretchFactor(index, factor)
+    if sizes is not None and sum(sizes) > 0:
+        total = float(sum(sizes))
+        ratios = [max(0.01, value / total) for value in sizes]
+    else:
+        total = float(sum(stretch) or 1)
+        ratios = [max(0.01, value / total) for value in stretch]
+    ratios = ratios[: splitter.count()]
+    if sum(ratios) <= 0:
+        ratios = [1.0 / max(1, splitter.count())] * splitter.count()
     if sizes is not None:
         splitter.setSizes(list(sizes))
+    existing = splitter.findChild(_ResponsiveSplitterFilter)
+    if existing is None:
+        controller = _ResponsiveSplitterFilter(splitter, ratios)
+        splitter.installEventFilter(controller)
+    else:
+        controller = existing
+        controller.set_ratios(ratios)
+        return
+    controller.apply()
 
 
 def scrollable(widget: QWidget) -> QScrollArea:
@@ -595,6 +699,7 @@ __all__ = [
     "apply_responsive_forms",
     "apply_responsive_table",
     "available_geometry",
+    "configure_high_dpi",
     "configure_splitter",
     "fit_dialog",
     "make_flow_bar",

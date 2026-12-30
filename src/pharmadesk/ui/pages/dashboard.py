@@ -212,7 +212,6 @@ class DashboardPage(BasePage):
         self.cash_table = QTableWidget()
         configure_table(self.cash_table, ["الاتجاه", "البند", "المبلغ"], stretch=(1,))
         self.cash_table.setMinimumHeight(150)
-        self.cash_table.setMaximumHeight(220)
         cash_card.body.addWidget(self.cash_table)
         self.receipts_label = QLabel("")
         self.receipts_label.setObjectName("Muted")
@@ -221,7 +220,6 @@ class DashboardPage(BasePage):
         self.receipts_table = QTableWidget()
         configure_table(self.receipts_table, ["المصدر", "الطريقة", "العدد", "المبلغ"], stretch=(0,))
         self.receipts_table.setMinimumHeight(120)
-        self.receipts_table.setMaximumHeight(190)
         cash_card.body.addWidget(self.receipts_table)
         self.root.addWidget(cash_card)
 
@@ -277,7 +275,6 @@ class DashboardPage(BasePage):
             stretch=(0,),
         )
         self.reorder_table.setMinimumHeight(170)
-        self.reorder_table.setMaximumHeight(250)
         self.reorder_table.doubleClicked.connect(lambda _index: self._open_reorder_product())
         reorder_card.body.addWidget(self.reorder_table)
         self.reorder_note = QLabel("")
@@ -302,7 +299,6 @@ class DashboardPage(BasePage):
         self.top_qty_table = QTableWidget()
         configure_table(self.top_qty_table, ["الصنف", "الكمية"], stretch=(0,))
         self.top_qty_table.setMinimumHeight(180)
-        self.top_qty_table.setMaximumHeight(260)
         self.top_qty_table.doubleClicked.connect(lambda _index: self._open_top_product("qty"))
         self.top_qty_card.body.addWidget(self.top_qty_table)
 
@@ -314,7 +310,6 @@ class DashboardPage(BasePage):
             value_headers.append("مجمل الربح")
         configure_table(self.top_value_table, value_headers, stretch=(0,))
         self.top_value_table.setMinimumHeight(180)
-        self.top_value_table.setMaximumHeight(260)
         self.top_value_table.doubleClicked.connect(lambda _index: self._open_top_product("value"))
         self.top_value_card.body.addWidget(self.top_value_table)
         self.top_layout = QGridLayout()
@@ -328,7 +323,6 @@ class DashboardPage(BasePage):
         self.margin_table = QTableWidget()
         configure_table(self.margin_table, ["البند", "القيمة"], stretch=(0,))
         self.margin_table.setMinimumHeight(190)
-        self.margin_table.setMaximumHeight(280)
         margin_card.body.addWidget(self.margin_table)
         self.margin_note = QLabel("")
         self.margin_note.setObjectName("Muted")
@@ -372,7 +366,6 @@ class DashboardPage(BasePage):
             stretch=(0,),
         )
         self.overdue_table.setMinimumHeight(140)
-        self.overdue_table.setMaximumHeight(220)
         self.overdue_table.doubleClicked.connect(lambda _index: self._open_overdue_customer())
         overdue_card.body.addWidget(self.overdue_table)
         self.root.addWidget(overdue_card)
@@ -396,7 +389,6 @@ class DashboardPage(BasePage):
             stretch=(2,),
         )
         self.recent.setMinimumHeight(180)
-        self.recent.setMaximumHeight(280)
         recent_card.body.addWidget(self.recent)
         self.root.addWidget(recent_card)
 

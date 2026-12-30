@@ -901,7 +901,6 @@ class ProductsPage(BasePage):
         barcode_buttons.addStretch(1)
         details.body.addWidget(barcode_buttons)
         details.body.addStretch(1)
-        details.setMinimumWidth(280)
         details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         details_scroll = QScrollArea()
         details_scroll.setObjectName("ProductDetailsScroll")
@@ -909,7 +908,6 @@ class ProductsPage(BasePage):
         details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         details_scroll.setWidget(details)
-        details_scroll.setMinimumWidth(300)
         details_scroll.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
         )

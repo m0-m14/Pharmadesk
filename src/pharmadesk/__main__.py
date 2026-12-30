@@ -21,6 +21,7 @@ from pharmadesk.domain.update_handshake import (
 from pharmadesk.infrastructure.persistence.session import APP_VERSION
 from pharmadesk.ui.login import LoginDialog
 from pharmadesk.ui.main_window import MainWindow
+from pharmadesk.ui.responsive import configure_high_dpi
 from pharmadesk.ui.theme import apply_theme
 
 _DUPLICATE_INSTANCE_MESSAGE = "PharmaDesk يعمل بالفعل.\nأغلق النسخة المفتوحة أولًا، ثم أعد المحاولة."
@@ -50,7 +51,11 @@ class ApplicationRunner:
         self.window = MainWindow(self.container)
         self.window.logout_requested.connect(self.logout)
         self.window.closed.connect(self.app.quit)
-        self.window.show()
+        show_maximized = getattr(self.window, "showMaximized", None)
+        if callable(show_maximized):
+            show_maximized()
+        else:
+            self.window.show()
         self.window.raise_()
         self.window.activateWindow()
         return True
@@ -71,6 +76,7 @@ class ApplicationRunner:
 
 
 def build_application(argv: list[str] | None = None) -> tuple[QApplication, AppContainer]:
+    configure_high_dpi()
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("MS PharmaDesk")
     app.setOrganizationName("MS PharmaDesk")
@@ -87,6 +93,7 @@ def _report_duplicate_instance() -> None:
         return
     try:
         if QApplication.instance() is None:
+            configure_high_dpi()
             QApplication(sys.argv)
         QMessageBox.information(None, "PharmaDesk", _DUPLICATE_INSTANCE_MESSAGE)
     except Exception:
@@ -169,6 +176,8 @@ def main() -> int:
             if handshake_path is not None:
                 _write_handshake_safely(handshake_path, ok=False, message=detail)
                 return 1
+            if QApplication.instance() is None:
+                configure_high_dpi()
             fallback = QApplication.instance() or QApplication(sys.argv)
             QMessageBox.critical(
                 None,

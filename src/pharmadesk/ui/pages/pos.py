@@ -725,7 +725,6 @@ class PosPage(BasePage):
         body.addWidget(cart_card)
 
         side = Card()
-        side.setMinimumWidth(200)
         side.body.addWidget(SectionTitle("الإجمالي"))
         self.lines_count = QLabel("0 صنف")
         self.lines_count.setObjectName("Muted")

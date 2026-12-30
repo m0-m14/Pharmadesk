@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QTableWidget,
     QWidget,
 )
@@ -166,6 +167,8 @@ class BackupPage(BasePage):
         self.path_label = QLabel(str(container.paths.backups))
         self.path_label.setObjectName("Muted")
         self.path_label.setWordWrap(True)
+        # A long workspace path must wrap instead of forcing a horizontal scrollbar.
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.root.addWidget(self.path_label)
 
         card = Card()

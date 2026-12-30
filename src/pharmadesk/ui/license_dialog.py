@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFormLayout,
+    QFrame,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -17,7 +20,13 @@ from PySide6.QtWidgets import (
 from pharmadesk.application.errors import AppError
 from pharmadesk.application.licensing import LicenseService, LicenseStatus
 from pharmadesk.application.permissions import Actor
-from pharmadesk.ui.responsive import fit_dialog, make_flow_bar, set_expanding
+from pharmadesk.ui.responsive import (
+    apply_responsive_fields,
+    apply_responsive_forms,
+    fit_dialog,
+    make_flow_bar,
+    set_expanding,
+)
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import ghost_button, info, primary_button, warning
 
@@ -36,10 +45,24 @@ class LicenseDialog(QDialog):
         self._licensing = licensing
         self._actor = actor
         self.setWindowTitle("الترخيص والتفعيل — PharmaDesk")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(380)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self._responsive_fitted = False
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
 
         self.status_label = QLabel()
@@ -89,6 +112,8 @@ class LicenseDialog(QDialog):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         if not self._responsive_fitted:
+            apply_responsive_fields(self)
+            apply_responsive_forms(self)
             fit_dialog(self)
             self._responsive_fitted = True
 
@@ -102,7 +127,7 @@ class LicenseDialog(QDialog):
         ):
             color = DANGER
         self.status_label.setText(state.message_ar)
-        self.status_label.setStyleSheet(f"color: {color}; font-weight: 600; font-size: 13px;")
+        self.status_label.setStyleSheet(f"color: {color}; font-weight: 600; font-size: 11pt;")
         self.customer_label.setText(state.customer or "نسخة تجريبية")
         self.expiry_label.setText(state.expires_at or "دائم")
 

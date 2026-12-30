@@ -61,6 +61,10 @@ def window(qtbot: object, container: object, admin: object) -> MainWindow:
     assert hasattr(qtbot, "addWidget")
     qtbot.addWidget(main)  # type: ignore[attr-defined]
     main.show()
+    # The offscreen desktop is 800px wide, where the sidebar auto-compacts.
+    # Resize to a normal desktop so sidebar-mode tests start from expanded.
+    main.resize(1366, 768)
+    QApplication.processEvents()
     return main
 
 

@@ -72,7 +72,7 @@ QLabel#SectionTitle {{
 }}
 QLabel#BrandTitle {{
     color: #ffffff;
-    font-size: 15pt;
+    font-size: 13pt;
     font-weight: 700;
 }}
 QLabel#BrandSubtitle {{
