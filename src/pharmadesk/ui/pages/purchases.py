@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -45,6 +44,7 @@ from pharmadesk.ui.formatting import money_text, qty_text, status_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.pages.pos import ProductPickerDialog
 from pharmadesk.ui.pages.suppliers import SupplierPaymentDialog
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -187,7 +187,7 @@ class NewPurchaseDialog(FormDialog):
         self.saved_fingerprint: str | None = None
         self.saved_key: str | None = None
         self.saved_invoice_id: int | None = None
-        self.setMinimumWidth(830)
+        self.setMinimumWidth(520)
         self.resize(880, 620)
 
         form = QFormLayout()
@@ -235,7 +235,7 @@ class NewPurchaseDialog(FormDialog):
         )
         self.form_host.addWidget(self.table, 1)
 
-        buttons = QHBoxLayout()
+        buttons = make_flow_bar()
         add = primary_button("إضافة بند")
         add.clicked.connect(self._add_line)
         remove = danger_button("حذف البند")
@@ -243,7 +243,7 @@ class NewPurchaseDialog(FormDialog):
         buttons.addWidget(add)
         buttons.addWidget(remove)
         buttons.addStretch(1)
-        self.form_host.addLayout(buttons)
+        self.form_host.addWidget(buttons)
         self.total_label = QLabel("0.00")
         self.total_label.setObjectName("StatValue")
         self.form_host.addWidget(self.total_label)
@@ -663,7 +663,7 @@ class DraftEditorDialog(FormDialog):
         self.invoice_id = invoice_id
         self.lines: list[tuple[PurchaseLineInput, str, str]] = []
         self.saved = False
-        self.setMinimumWidth(860)
+        self.setMinimumWidth(540)
         self.resize(940, 650)
 
         ok, detail = attempt_value(
@@ -755,7 +755,7 @@ class DraftEditorDialog(FormDialog):
         self.table.doubleClicked.connect(lambda _index: self._edit_line())
         self.form_host.addWidget(self.table, 1)
 
-        buttons = QHBoxLayout()
+        buttons = make_flow_bar()
         add = primary_button("إضافة بند")
         add.clicked.connect(self._add_line)
         edit = ghost_button("تعديل البند")
@@ -766,7 +766,7 @@ class DraftEditorDialog(FormDialog):
         buttons.addWidget(edit)
         buttons.addWidget(remove)
         buttons.addStretch(1)
-        self.form_host.addLayout(buttons)
+        self.form_host.addWidget(buttons)
         hint = QLabel(
             "المسودة لا تؤثر على المخزون أو رصيد المورد. أضف أرقام التشغيلات "
             "وتواريخ الصلاحية ثم راجعها قبل الترحيل."
@@ -939,16 +939,18 @@ class PurchasesPage(BasePage):
             header.add_action(button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث برقم الفاتورة أو اسم المورد")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.returnPressed.connect(self.refresh)
         search_button = primary_button("بحث")
         search_button.clicked.connect(self.refresh)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         card = Card()
         card.body.addWidget(SectionTitle("فواتير الشراء"))

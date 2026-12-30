@@ -16,7 +16,7 @@ from pharmadesk.application.licensing import LicenseStatus
 from pharmadesk.application.permissions import Actor
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.ui.license_dialog import LicenseDialog
-from pharmadesk.ui.responsive import fit_dialog
+from pharmadesk.ui.responsive import apply_responsive_fields, apply_responsive_forms, fit_dialog
 from pharmadesk.ui.widgets import (
     attempt_value,
     ghost_button,
@@ -49,11 +49,14 @@ class LoginDialog(QDialog):
         )
         subtitle.setObjectName("PageSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setWordWrap(True)
         root.addWidget(brand)
         root.addWidget(subtitle)
 
         form = QFormLayout()
         form.setSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.full_name = QLineEdit()
         self.full_name.setPlaceholderText("الاسم الكامل")
         self.username = QLineEdit()
@@ -102,6 +105,8 @@ class LoginDialog(QDialog):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         if not self._responsive_fitted:
+            apply_responsive_fields(self)
+            apply_responsive_forms(self)
             fit_dialog(self, preferred=self.sizeHint())
             self._responsive_fitted = True
 

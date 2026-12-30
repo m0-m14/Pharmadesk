@@ -83,8 +83,19 @@ class RestoreDialog(FormDialog):
         self.backup = backup
         self.restored = False
         form = QFormLayout()
-        form.addRow("النسخة", QLabel(backup.file_name))
-        form.addRow("تاريخها", QLabel(backup.created_at))
+        # Backup identifiers are long unbroken ASCII strings; a read-only line
+        # edit scrolls internally instead of forcing a horizontal scrollbar on
+        # the whole dialog at narrow widths.
+        self.file_name_edit = QLineEdit(backup.file_name)
+        self.file_name_edit.setReadOnly(True)
+        self.file_name_edit.setToolTip(backup.file_name)
+        self.file_name_edit.setCursorPosition(0)
+        form.addRow("النسخة", self.file_name_edit)
+        self.created_at_edit = QLineEdit(backup.created_at)
+        self.created_at_edit.setReadOnly(True)
+        self.created_at_edit.setToolTip(backup.created_at)
+        self.created_at_edit.setCursorPosition(0)
+        form.addRow("تاريخها", self.created_at_edit)
         self.confirm = QLineEdit()
         self.confirm.setPlaceholderText(RESTORE_PHRASE)
         form.addRow(f"اكتب «{RESTORE_PHRASE}» للتأكيد", self.confirm)
@@ -173,6 +184,7 @@ class BackupPage(BasePage):
             "النسخ تُحفظ داخل مجلد المشروع فقط، والاستعادة تتطلب كتابة كلمة التأكيد."
         )
         self.note_label.setObjectName("Muted")
+        self.note_label.setWordWrap(True)
         self.root.addWidget(self.note_label)
 
         can_backup = self.actor.can(ADMIN_BACKUP)

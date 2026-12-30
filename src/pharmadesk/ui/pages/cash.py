@@ -172,6 +172,7 @@ class CashPage(BasePage):
         summary_card.body.addWidget(SectionTitle("الوردية الحالية"))
         self.status_label = QLabel("لا توجد وردية مفتوحة")
         self.status_label.setObjectName("WarningText")
+        self.status_label.setWordWrap(True)
         summary_card.body.addWidget(self.status_label)
         self.summary_label = QLabel("")
         self.summary_label.setWordWrap(True)

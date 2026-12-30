@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QEvent, QObject, Qt
 from PySide6.QtGui import QFont, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
@@ -33,6 +32,7 @@ from pharmadesk.domain.errors import DomainError
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.ui.responsive import (
+    FlowBar,
     apply_responsive_fields,
     apply_responsive_forms,
     apply_responsive_table,
@@ -80,22 +80,25 @@ class Card(QFrame):
 class PageHeader(QWidget):
     def __init__(self, title: str, subtitle: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QHBoxLayout(self)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         text_layout = QVBoxLayout()
         text_layout.setSpacing(2)
         self.title = QLabel(title)
         self.title.setObjectName("PageTitle")
+        self.title.setWordWrap(True)
         self.subtitle = QLabel(subtitle)
         self.subtitle.setObjectName("PageSubtitle")
+        self.subtitle.setWordWrap(True)
         self.subtitle.setVisible(bool(subtitle))
         text_layout.addWidget(self.title)
         text_layout.addWidget(self.subtitle)
         layout.addLayout(text_layout)
-        layout.addStretch(1)
-        self.action_bar = QHBoxLayout()
-        self.action_bar.setSpacing(8)
-        layout.addLayout(self.action_bar)
+        # Actions wrap onto a second line on narrow windows instead of being
+        # squeezed or clipped off the edge of the page.
+        self.action_bar = FlowBar(spacing=8)
+        layout.addWidget(self.action_bar)
 
     def add_action(self, button: QWidget) -> None:
         self.action_bar.addWidget(button)
@@ -110,8 +113,11 @@ class StatCard(QFrame):
         layout.setSpacing(4)
         self.title = QLabel(title)
         self.title.setObjectName("StatTitle")
+        self.title.setWordWrap(True)
         self.value = QLabel(value)
         self.value.setObjectName("StatValue")
+        self.value.setWordWrap(True)
+        self.value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.title)
         layout.addWidget(self.value)
 
@@ -124,6 +130,7 @@ class SectionTitle(QLabel):
     def __init__(self, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self.setObjectName("SectionTitle")
+        self.setWordWrap(True)
 
 
 class MoneyEdit(QLineEdit):
@@ -203,8 +210,10 @@ class FormDialog(QDialog):
         self.form_scroll = QScrollArea()
         self.form_scroll.setWidgetResizable(True)
         self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.form_scroll.setWidget(self.form_content)
         self.root.addWidget(self.form_scroll, 1)
+        self.setSizeGripEnabled(True)
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -248,16 +257,96 @@ def configure_table(
     table.setAlternatingRowColors(True)
     table.setShowGrid(False)
     table.setWordWrap(False)
+    table.setTextElideMode(Qt.TextElideMode.ElideRight)
     apply_responsive_table(table, min_height=None)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    if stretch is not None:
-        for index in range(len(headers)):
-            mode = (
-                QHeaderView.ResizeMode.Stretch
-                if index in stretch
-                else QHeaderView.ResizeMode.ResizeToContents
-            )
-            table.horizontalHeader().setSectionResizeMode(index, mode)
+    header = table.horizontalHeader()
+    # Columns are sized from their contents (header text and cells); spare
+    # width goes to the "stretch" columns and a horizontal scrollbar appears
+    # only when the complete columns are wider than the viewport.  This avoids
+    # both clipped columns and permanently elided main columns.
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    header.setMinimumSectionSize(40)
+    stretch_columns = (
+        tuple(range(len(headers))) if stretch is None else tuple(sorted(set(stretch)))
+    )
+    table.setProperty("_fit_stretch_columns", stretch_columns)
+    table.setProperty("_fit_header_labels", tuple(headers))
+    table.setProperty("_fit_widths", ())
+    fitter = _TableColumnFitter(table)
+    table._column_fitter = fitter  # type: ignore[attr-defined]
+    table.viewport().installEventFilter(fitter)
+
+
+class _TableColumnFitter(QObject):
+    """Re-apply cached column widths whenever the table viewport changes."""
+
+    def __init__(self, table: QTableWidget) -> None:
+        super().__init__(table)
+        self._table = table
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            fit_table_columns(self._table, recompute=event.type() == QEvent.Type.Show)
+        return False
+
+
+def _header_labels(table: QTableWidget) -> tuple[str, ...]:
+    value = table.property("_fit_header_labels")
+    if isinstance(value, (tuple, list)):
+        return tuple(str(item) for item in value)
+    labels: list[str] = []
+    for column in range(table.columnCount()):
+        header = table.horizontalHeaderItem(column)
+        labels.append(header.text() if header is not None else "")
+    return tuple(labels)
+
+
+def _column_desired_widths(table: QTableWidget) -> tuple[int, ...]:
+    labels = _header_labels(table)
+    metrics = table.fontMetrics()
+    widths: list[int] = []
+    for column in range(table.columnCount()):
+        header_text = labels[column] if column < len(labels) else ""
+        header_width = metrics.horizontalAdvance(header_text) + 30
+        content_width = table.sizeHintForColumn(column) + 16 if table.rowCount() else 0
+        widths.append(max(56, header_width, content_width))
+    return tuple(widths)
+
+
+def fit_table_columns(table: QTableWidget, *, recompute: bool = False) -> None:
+    """Size table columns from their contents and the current viewport."""
+    if table.columnCount() == 0:
+        return
+    cached = table.property("_fit_widths")
+    if recompute or not isinstance(cached, (tuple, list)) or len(cached) != table.columnCount():
+        desired = _column_desired_widths(table)
+        table.setProperty("_fit_widths", desired)
+    else:
+        desired = tuple(int(value) for value in cached)
+    if len(desired) != table.columnCount():
+        desired = _column_desired_widths(table)
+        table.setProperty("_fit_widths", desired)
+    widths = list(desired)
+    viewport_width = table.viewport().width()
+    if viewport_width > 40 and sum(widths) < viewport_width:
+        stretch_value = table.property("_fit_stretch_columns")
+        stretch = (
+            tuple(int(i) for i in stretch_value)
+            if isinstance(stretch_value, (tuple, list))
+            else tuple(range(table.columnCount()))
+        )
+        targets = [index for index in stretch if 0 <= index < len(widths)]
+        if not targets:
+            targets = list(range(len(widths)))
+        extra = viewport_width - sum(widths)
+        share, remainder = divmod(extra, len(targets))
+        for position, index in enumerate(targets):
+            widths[index] += share + (1 if position < remainder else 0)
+    header = table.horizontalHeader()
+    for column, width in enumerate(widths):
+        if header.sectionSize(column) != width:
+            header.resizeSection(column, width)
 
 
 class SortableItem(QTableWidgetItem):
@@ -294,11 +383,17 @@ def fill_table(
             key = None
             if sort_keys is not None and row_index < len(sort_keys):
                 key = sort_keys[row_index][column]
-            item = SortableItem("" if value is None else str(value), key)
+            text = "" if value is None else str(value)
+            item = SortableItem(text, key)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            # Long cell text may be elided in a narrow column; the tooltip
+            # always exposes the full value on hover.
+            if text:
+                item.setToolTip(text)
             if row_ids is not None:
                 item.setData(Qt.ItemDataRole.UserRole, row_ids[row_index])
             table.setItem(row_index, column, item)
+    fit_table_columns(table, recompute=True)
 
 
 def select_table_row(table: QTableWidget, row: int) -> None:

@@ -16,9 +16,11 @@ from PySide6.QtWidgets import (
     QTableWidget,
 )
 
+from pharmadesk.application.backup_service import BackupInfo
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.ui import responsive
 from pharmadesk.ui.login import LoginDialog
+from pharmadesk.ui.pages.backup import RestoreDialog
 from pharmadesk.ui.widgets import FormDialog, configure_table
 
 DESKTOPS = (
@@ -101,6 +103,32 @@ def test_configured_table_is_elastic(qtbot: object) -> None:
     assert policy.verticalPolicy() == QSizePolicy.Policy.Expanding
     assert table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
     assert table.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+
+
+def test_restore_dialog_long_identifiers_do_not_force_narrow_scroll(
+    qtbot: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        responsive, "available_geometry", lambda: QRect(0, 0, 1366, 768)
+    )
+    backup = BackupInfo(
+        path="C:/x/pharmadesk-20261230-015614-58406f.pdbk.zip",
+        file_name="pharmadesk-20261230-015614-58406f.pdbk.zip",
+        created_at="2026-12-29T23:56:14.797Z",
+        schema_version=12,
+        app_version="0.1.0",
+        size_bytes=1024,
+        sha256="a" * 64,
+    )
+    dialog = RestoreDialog(object(), backup)  # type: ignore[arg-type]
+    qtbot.addWidget(cast(QDialog, dialog))  # type: ignore[arg-type]
+    assert dialog.file_name_edit.isReadOnly()
+    assert dialog.file_name_edit.text() == backup.file_name
+    assert dialog.created_at_edit.text() == backup.created_at
+    dialog.show()
+    scroll = dialog.findChild(QScrollArea)
+    assert scroll is not None
+    assert scroll.horizontalScrollBar().maximum() == 0
 
 
 def test_dialog_wrapping_does_not_drop_buttons(qtbot: object) -> None:

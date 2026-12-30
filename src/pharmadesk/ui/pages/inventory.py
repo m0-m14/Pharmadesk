@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -43,6 +42,7 @@ from pharmadesk.ui.formatting import (
     unit_money_text,
 )
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -154,7 +154,8 @@ class OpeningBatchDialog(FormDialog):
         self.product_label.setWordWrap(True)
         self.pick_button = ghost_button("اختيار صنف")
         self.pick_button.clicked.connect(self._pick_product)
-        product_row = QHBoxLayout()
+        set_expanding(self.product_label)
+        product_row = make_flow_bar()
         product_row.addWidget(self.product_label, 1)
         product_row.addWidget(self.pick_button)
         form.addRow("الصنف", product_row)
@@ -263,9 +264,11 @@ class OpeningImportDialog(FormDialog):
         intro.setWordWrap(True)
         self.form_host.addWidget(intro)
 
-        file_row = QHBoxLayout()
+        file_row = make_flow_bar()
         self.path = QLineEdit()
         self.path.setPlaceholderText("مسار ملف Excel أو CSV")
+        self.path.setMinimumWidth(200)
+        set_expanding(self.path)
         self.browse_button = ghost_button("اختيار ملف")
         self.browse_button.clicked.connect(self._choose_file)
         self.preview_button = primary_button("معاينة")
@@ -273,7 +276,7 @@ class OpeningImportDialog(FormDialog):
         file_row.addWidget(self.path, 1)
         file_row.addWidget(self.browse_button)
         file_row.addWidget(self.preview_button)
-        self.form_host.addLayout(file_row)
+        self.form_host.addWidget(file_row)
 
         self.summary = QLabel("اختر ملفًا ثم اضغط «معاينة».")
         self.summary.setWordWrap(True)
@@ -500,10 +503,12 @@ class InventoryPage(BasePage):
         self.value_label.setObjectName("Muted")
         self.root.addWidget(self.value_label)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث بالصنف أو رقم التشغيلة")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.returnPressed.connect(self.refresh)
         self.status = QComboBox()
         self.status.addItem("كل الحالات", "")
@@ -520,7 +525,7 @@ class InventoryPage(BasePage):
         toolbar.addWidget(self.status)
         toolbar.addWidget(self.include_empty)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         card = Card()
         card.body.addWidget(SectionTitle("التشغيلات"))

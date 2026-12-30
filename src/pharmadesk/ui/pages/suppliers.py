@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -50,6 +49,7 @@ from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.ui.formatting import money_text, parse_money
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import configure_splitter, make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -122,7 +122,8 @@ class SupplierDialog(FormDialog):
         self.address = QLineEdit(supplier.address if supplier else "")
         self.tax_id = QLineEdit(supplier.tax_id if supplier else "")
         self.notes = QPlainTextEdit(supplier.notes if supplier else "")
-        self.notes.setFixedHeight(80)
+        self.notes.setMinimumHeight(80)
+        self.notes.setMaximumHeight(180)
         self.lead_time = QSpinBox()
         self.lead_time.setRange(0, 365)
         self.lead_time.setSpecialValueText("غير مسجلة")
@@ -253,18 +254,19 @@ class SupplierPaymentDialog(FormDialog):
         self.form_host.addLayout(form)
 
         self.form_host.addWidget(SectionTitle("تخصيص الدفعة على الفواتير المفتوحة"))
-        buttons_row = QHBoxLayout()
+        buttons_row = make_flow_bar()
         fifo_button = ghost_button("اقتراح توزيع FIFO")
         fifo_button.clicked.connect(self._auto_fifo)
         clear_button = ghost_button("تصفير التخصيص")
         clear_button.clicked.connect(self._clear_allocations)
         self.summary = QLabel("المخصص: 0.00 | غير المخصص: 0.00")
         self.summary.setObjectName("Muted")
+        self.summary.setWordWrap(True)
         buttons_row.addWidget(fifo_button)
         buttons_row.addWidget(clear_button)
         buttons_row.addStretch(1)
         buttons_row.addWidget(self.summary)
-        self.form_host.addLayout(buttons_row)
+        self.form_host.addWidget(buttons_row)
 
         self.table = QTableWidget()
         configure_table(
@@ -641,9 +643,7 @@ class StatementPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        filters = QGridLayout()
-        filters.setHorizontalSpacing(8)
-        filters.setVerticalSpacing(6)
+        filters = make_flow_bar()
         self.date_from = IsoDateEdit()
         self.date_from.setDate(self.date_from.date().addYears(-1))
         self.date_to = IsoDateEdit()
@@ -666,20 +666,21 @@ class StatementPanel(QWidget):
         self.export_button.clicked.connect(self._export)
         self.print_button = ghost_button("طباعة")
         self.print_button.clicked.connect(self._print)
-        filters.addWidget(QLabel("من"), 0, 0)
-        filters.addWidget(self.date_from, 0, 1)
-        filters.addWidget(QLabel("إلى"), 0, 2)
-        filters.addWidget(self.date_to, 0, 3)
-        filters.setColumnStretch(5, 1)
-        filters.addWidget(QLabel("النوع"), 1, 0)
-        filters.addWidget(self.entry_type, 1, 1)
-        filters.addWidget(refresh_button, 1, 2)
-        filters.addWidget(self.export_button, 1, 3)
-        filters.addWidget(self.print_button, 1, 4)
-        layout.addLayout(filters)
+        filters.addWidget(QLabel("من"))
+        filters.addWidget(self.date_from)
+        filters.addWidget(QLabel("إلى"))
+        filters.addWidget(self.date_to)
+        filters.addWidget(QLabel("النوع"))
+        filters.addWidget(self.entry_type)
+        filters.addWidget(refresh_button)
+        filters.addWidget(self.export_button)
+        filters.addWidget(self.print_button)
+        filters.addStretch(1)
+        layout.addWidget(filters)
 
         self.summary = QLabel("")
         self.summary.setObjectName("Muted")
+        self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
 
         self.table = QTableWidget()
@@ -876,7 +877,7 @@ class SupplierAgingDialog(FormDialog):
         self.container = container
         self.resize(1000, 560)
         self._rows: list[SupplierAgingRow] = []
-        filters = QHBoxLayout()
+        filters = make_flow_bar()
         self.as_of = IsoDateEdit()
         self.as_of.set_iso(container.clock.today().isoformat())
         refresh_button = primary_button("تحديث")
@@ -885,9 +886,10 @@ class SupplierAgingDialog(FormDialog):
         filters.addWidget(self.as_of)
         filters.addWidget(refresh_button)
         filters.addStretch(1)
-        self.form_host.addLayout(filters)
+        self.form_host.addWidget(filters)
         self.basis_label = QLabel("")
         self.basis_label.setObjectName("Muted")
+        self.basis_label.setWordWrap(True)
         self.form_host.addWidget(self.basis_label)
         self.table = QTableWidget()
         configure_table(
@@ -999,21 +1001,24 @@ class SuppliersPage(BasePage):
             header.add_action(button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث باسم المورد أو الهاتف")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.textChanged.connect(self._filter)
         search_button = primary_button("بحث")
         search_button.clicked.connect(self._filter)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setChildrenCollapsible(False)
+        splitter.setObjectName("SuppliersSplitter")
 
         left = Card()
+        left.setMinimumWidth(240)
         left.body.addWidget(SectionTitle("قائمة الموردين"))
         self.table = QTableWidget()
         configure_table(
@@ -1027,13 +1032,16 @@ class SuppliersPage(BasePage):
         splitter.addWidget(left)
 
         right = QWidget()
+        right.setMinimumWidth(320)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
 
         self.detail_name = QLabel("اختر موردًا لعرض حسابه")
         self.detail_name.setObjectName("SectionTitle")
+        self.detail_name.setWordWrap(True)
         self.detail_status = QLabel("")
+        self.detail_status.setWordWrap(True)
         self.detail_contact = QLabel("")
         self.detail_contact.setWordWrap(True)
         self.detail_notes = QLabel("")
@@ -1065,6 +1073,7 @@ class SuppliersPage(BasePage):
         right_layout.addLayout(stats)
         self.last_activity = QLabel("")
         self.last_activity.setObjectName("Muted")
+        self.last_activity.setWordWrap(True)
         right_layout.addWidget(self.last_activity)
 
         self.tabs = QTabWidget()
@@ -1108,7 +1117,7 @@ class SuppliersPage(BasePage):
         self.tabs.addTab(self.statement_host, "كشف الحساب")
         right_layout.addWidget(self.tabs, 1)
         splitter.addWidget(right)
-        splitter.setSizes([400, 900])
+        configure_splitter(splitter, stretch=(2, 5), sizes=(400, 900))
         self.root.addWidget(splitter, 1)
 
         can_post = self.actor.can(PURCHASES_POST)

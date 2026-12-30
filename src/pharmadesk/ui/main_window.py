@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -89,6 +89,9 @@ from pharmadesk.ui.widgets import ghost_button
 logger = logging.getLogger(__name__)
 
 SIDEBAR_WIDTHS: dict[str, int] = {"expanded": 250, "compact": 68, "hidden": 0}
+# Below this client width the expanded sidebar would starve tables/details on
+# ordinary laptop screens, so it collapses automatically to the icon rail.
+SIDEBAR_AUTO_COMPACT_WIDTH = 1120
 SIDEBAR_CYCLE: tuple[str, ...] = ("expanded", "compact", "hidden")
 SIDEBAR_MODE_LABELS: dict[str, str] = {
     "expanded": "القائمة الكاملة",
@@ -137,6 +140,8 @@ class MainWindow(QMainWindow):
         self._nav_labels: dict[str, str] = {}
         self._current_key = ""
         self._sidebar_mode = "expanded"
+        self._sidebar_auto_compact = False
+        self._sidebar_auto_armed = False
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         available = self._available_size()
         initial, minimum = self._window_sizes(available)
@@ -197,12 +202,15 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(self.sidebar_toggle)
         self.pharmacy_label = QLabel("")
         self.pharmacy_label.setObjectName("SectionTitle")
+        self.pharmacy_label.setWordWrap(True)
         header_layout.addWidget(self.pharmacy_label)
         header_layout.addStretch(1)
         self.shift_label = QLabel("")
+        self.shift_label.setWordWrap(True)
         header_layout.addWidget(self.shift_label)
         self.clock_label = QLabel("")
         self.clock_label.setObjectName("Muted")
+        self.clock_label.setWordWrap(True)
         header_layout.addWidget(self.clock_label)
         self.logout_button = ghost_button("تسجيل الخروج")
         self.logout_button.clicked.connect(self._logout)
@@ -448,6 +456,8 @@ class MainWindow(QMainWindow):
             wrapper = QScrollArea()
             wrapper.setWidgetResizable(True)
             wrapper.setFrameShape(QFrame.Shape.NoFrame)
+            wrapper.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            wrapper.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             wrapper.setWidget(page)
             self._wrappers[key] = wrapper
             self.stack.addWidget(wrapper)
@@ -490,11 +500,14 @@ class MainWindow(QMainWindow):
         index = (
             SIDEBAR_CYCLE.index(self._sidebar_mode) if self._sidebar_mode in SIDEBAR_CYCLE else 0
         )
+        self._sidebar_auto_compact = False
         self._apply_sidebar_mode(SIDEBAR_CYCLE[(index + 1) % len(SIDEBAR_CYCLE)])
 
     def _apply_sidebar_mode(self, mode: str, *, animate: bool = True, persist: bool = True) -> None:
         if mode not in SIDEBAR_WIDTHS:
             mode = "expanded"
+        if persist:
+            self._sidebar_auto_compact = False
         self._sidebar_mode = mode
         target = SIDEBAR_WIDTHS[mode]
         expanded = mode == "expanded"
@@ -678,6 +691,22 @@ class MainWindow(QMainWindow):
         self._closing_for_update = True
         self.statusBar().showMessage("جارٍ تحديث البرنامج...", 0)
         self.close()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        width = event.size().width()
+        if width >= SIDEBAR_AUTO_COMPACT_WIDTH:
+            self._sidebar_auto_armed = True
+            if self._sidebar_auto_compact and self._sidebar_mode == "compact":
+                self._sidebar_auto_compact = False
+                self._apply_sidebar_mode("expanded", animate=False, persist=False)
+        elif (
+            self._sidebar_auto_armed
+            and self._sidebar_mode == "expanded"
+            and not self._sidebar_auto_compact
+        ):
+            self._sidebar_auto_compact = True
+            self._apply_sidebar_mode("compact", animate=False, persist=False)
 
     def _logout(self) -> None:
         from pharmadesk.ui.widgets import confirm

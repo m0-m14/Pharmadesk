@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -43,6 +42,7 @@ from pharmadesk.ui.formatting import (
     status_text,
 )
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -425,10 +425,12 @@ class ReturnsPage(BasePage):
             header.add_action(button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("رقم الفاتورة أو اسم العميل أو الهاتف")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.returnPressed.connect(self.refresh)
         self.date_from = IsoDateEdit()
         today = container.clock.today()
@@ -447,7 +449,7 @@ class ReturnsPage(BasePage):
         toolbar.addWidget(self.date_to)
         toolbar.addWidget(self.status)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         card = Card()
         card.body.addWidget(SectionTitle("فواتير البيع"))

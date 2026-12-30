@@ -36,6 +36,7 @@ from pharmadesk.ui.formatting import (
     qty_text,
 )
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.theme import DANGER, MUTED, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -120,7 +121,7 @@ class CreatePlanningDraftDialog(FormDialog):
         self.rows = rows
         self.quantities = quantities
         self.draft_result: ReplenishmentDraftResult | None = None
-        self.setMinimumWidth(760)
+        self.setMinimumWidth(520)
         self.resize(820, 560)
 
         form = QFormLayout()
@@ -232,10 +233,12 @@ class PlanningPage(BasePage):
             header.add_action(button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث باسم الصنف أو المادة العلمية أو الكود")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.returnPressed.connect(self.refresh)
         self.supplier_filter = QComboBox()
         self.supplier_filter.currentIndexChanged.connect(self._filter_changed)
@@ -257,7 +260,7 @@ class PlanningPage(BasePage):
         toolbar.addWidget(QLabel("الأولوية"))
         toolbar.addWidget(self.priority_filter)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         cards = QHBoxLayout()
         self.total_card = StatCard("أصناف تحتاج شراء")

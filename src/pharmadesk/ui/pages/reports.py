@@ -8,7 +8,6 @@ from pathlib import Path
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QSpinBox,
     QTableWidget,
@@ -28,6 +27,7 @@ from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.ui.formatting import direction_text, money_text, qty_text, status_text
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar
 from pharmadesk.ui.widgets import (
     Card,
     IsoDateEdit,
@@ -65,7 +65,7 @@ class ReportsPage(BasePage):
         self.root.addWidget(header)
 
         filters = Card()
-        row = QHBoxLayout()
+        row = make_flow_bar()
         self.date_from = IsoDateEdit()
         today = container.clock.today()
         self.date_from.setDate(QDate(today.year, today.month, 1))
@@ -82,7 +82,7 @@ class ReportsPage(BasePage):
         row.addWidget(QLabel("أفق الصلاحية (يوم)"))
         row.addWidget(self.expiry_days)
         row.addStretch(1)
-        filters.body.addLayout(row)
+        filters.body.addWidget(row)
         self.root.addWidget(filters)
 
         self.tabs = QTabWidget()

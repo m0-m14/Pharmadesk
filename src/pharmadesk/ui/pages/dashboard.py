@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QTableWidget,
     QVBoxLayout,
@@ -41,6 +40,7 @@ from pharmadesk.ui.formatting import (
     status_text,
 )
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar
 from pharmadesk.ui.theme import DANGER, MUTED, SUCCESS, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -160,15 +160,17 @@ class DashboardPage(BasePage):
         self.action_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.root.addWidget(self.action_label)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.updated_label = QLabel("لم يتم التحديث بعد")
         self.updated_label.setObjectName("Muted")
+        self.updated_label.setWordWrap(True)
         self.period_label = QLabel("")
         self.period_label.setObjectName("Muted")
+        self.period_label.setWordWrap(True)
         toolbar.addWidget(self.updated_label)
         toolbar.addStretch(1)
         toolbar.addWidget(self.period_label)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         self.shift_banner = QLabel("")
         self.shift_banner.setObjectName("WarningText")
@@ -214,6 +216,7 @@ class DashboardPage(BasePage):
         cash_card.body.addWidget(self.cash_table)
         self.receipts_label = QLabel("")
         self.receipts_label.setObjectName("Muted")
+        self.receipts_label.setWordWrap(True)
         cash_card.body.addWidget(self.receipts_label)
         self.receipts_table = QTableWidget()
         configure_table(self.receipts_table, ["المصدر", "الطريقة", "العدد", "المبلغ"], stretch=(0,))
@@ -281,7 +284,7 @@ class DashboardPage(BasePage):
         self.reorder_note.setObjectName("Muted")
         self.reorder_note.setWordWrap(True)
         reorder_card.body.addWidget(self.reorder_note)
-        reorder_row = QHBoxLayout()
+        reorder_row = make_flow_bar()
         self.purchases_button = ghost_button("فتح شاشة المشتريات")
         self.purchases_button.clicked.connect(lambda: self._navigate("purchases", None))
         self.planning_button = ghost_button("فتح تخطيط المشتريات")
@@ -289,7 +292,7 @@ class DashboardPage(BasePage):
         reorder_row.addWidget(self.purchases_button)
         reorder_row.addWidget(self.planning_button)
         reorder_row.addStretch(1)
-        reorder_card.body.addLayout(reorder_row)
+        reorder_card.body.addWidget(reorder_row)
         self.root.addWidget(reorder_card)
 
         # ------------------------------------------------------ top products

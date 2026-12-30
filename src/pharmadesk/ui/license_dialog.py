@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from pharmadesk.application.errors import AppError
 from pharmadesk.application.licensing import LicenseService, LicenseStatus
 from pharmadesk.application.permissions import Actor
+from pharmadesk.ui.responsive import fit_dialog, make_flow_bar, set_expanding
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import ghost_button, info, primary_button, warning
 
@@ -35,7 +36,8 @@ class LicenseDialog(QDialog):
         self._licensing = licensing
         self._actor = actor
         self.setWindowTitle("الترخيص والتفعيل — PharmaDesk")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(420)
+        self._responsive_fitted = False
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -45,9 +47,13 @@ class LicenseDialog(QDialog):
         layout.addWidget(self.status_label)
 
         form = QFormLayout()
-        mid_row = QHBoxLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        mid_row = make_flow_bar()
         self.machine_id_edit = QLineEdit(self._licensing.machine_id)
         self.machine_id_edit.setReadOnly(True)
+        self.machine_id_edit.setMinimumWidth(180)
+        set_expanding(self.machine_id_edit)
         copy_btn = ghost_button("نسخ البصمة")
         copy_btn.clicked.connect(self._copy_machine_id)
         mid_row.addWidget(self.machine_id_edit, 1)
@@ -55,9 +61,11 @@ class LicenseDialog(QDialog):
         form.addRow("بصمة هذا الجهاز", mid_row)
 
         self.customer_label = QLabel("—")
+        self.customer_label.setWordWrap(True)
         form.addRow("العميل المرخّص له", self.customer_label)
 
         self.expiry_label = QLabel("—")
+        self.expiry_label.setWordWrap(True)
         form.addRow("تاريخ الانتهاء", self.expiry_label)
 
         self.key_input = QPlainTextEdit()
@@ -66,7 +74,7 @@ class LicenseDialog(QDialog):
         form.addRow("مفتاح التفعيل", self.key_input)
         layout.addLayout(form)
 
-        buttons = QHBoxLayout()
+        buttons = make_flow_bar()
         buttons.addStretch(1)
         self.activate_button = primary_button("تفعيل")
         self.activate_button.clicked.connect(self._activate)
@@ -74,9 +82,15 @@ class LicenseDialog(QDialog):
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.activate_button)
         buttons.addWidget(self.close_button)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons)
 
         self._refresh()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._responsive_fitted:
+            fit_dialog(self)
+            self._responsive_fitted = True
 
     def _refresh(self) -> None:
         state = self._licensing.status()

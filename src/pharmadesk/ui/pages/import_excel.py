@@ -7,7 +7,6 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QHBoxLayout,
     QLabel,
     QTableWidget,
     QWidget,
@@ -18,6 +17,7 @@ from pharmadesk.application.permissions import IMPORT_COMMIT
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.ui.formatting import status_text
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     PageHeader,
@@ -68,7 +68,7 @@ class ImportPage(BasePage):
         self.root.addWidget(header)
 
         options = Card()
-        row = QHBoxLayout()
+        row = make_flow_bar()
         row.addWidget(QLabel("سياسة التعارض"))
         self.policy = QComboBox()
         self.policy.addItem("تخطي الموجود", "skip")
@@ -78,8 +78,10 @@ class ImportPage(BasePage):
         row.addStretch(1)
         self.file_label = QLabel("لم يتم اختيار ملف")
         self.file_label.setObjectName("Muted")
+        self.file_label.setWordWrap(True)
+        set_expanding(self.file_label)
         row.addWidget(self.file_label)
-        options.body.addLayout(row)
+        options.body.addWidget(row)
         hint = QLabel(
             "الأعمدة المطلوبة: الاسم العربي. أعمدة اختيارية جديدة: طريق الاستخدام، حجم العبوة، "
             "رمز ATC، رقم التسجيل، ظروف التخزين، المواد الفعالة، باركودات إضافية. "
@@ -93,7 +95,7 @@ class ImportPage(BasePage):
         options.body.addWidget(hint)
         self.root.addWidget(options)
 
-        summary_row = QHBoxLayout()
+        summary_row = make_flow_bar()
         self.valid_label = QLabel("صالح: 0")
         self.error_label = QLabel("أخطاء: 0")
         self.duplicate_label = QLabel("مكرر: 0")
@@ -101,7 +103,7 @@ class ImportPage(BasePage):
             label.setObjectName("StatValue")
             summary_row.addWidget(label)
         summary_row.addStretch(1)
-        self.root.addLayout(summary_row)
+        self.root.addWidget(summary_row)
 
         card = Card()
         card.body.addWidget(SectionTitle("معاينة الصفوف"))

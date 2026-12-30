@@ -119,7 +119,7 @@ class CatalogSyncPreviewDialog(FormDialog):
         self.preview = preview
         self.can_apply = can_apply
         self.apply_requested = False
-        self.setMinimumSize(980, 580)
+        self.setMinimumSize(620, 460)
         self.resize(1140, 700)
 
         self.header_label = QLabel("")

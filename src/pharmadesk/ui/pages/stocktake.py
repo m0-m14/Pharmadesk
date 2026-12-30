@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
-    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -64,6 +63,7 @@ from pharmadesk.domain.stocktake import reason_label
 from pharmadesk.ui.formatting import money_text, qty_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.pages.inventory import OpeningBatchDialog, OpeningImportDialog
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -326,10 +326,11 @@ class StocktakePage(BasePage):
         layout.addLayout(stats)
 
         filters = Card()
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(8)
+        filter_row = make_flow_bar()
         self.search = QLineEdit()
         self.search.setPlaceholderText("ابحث برقم الجلسة…")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.setClearButtonEnabled(True)
         self.search.returnPressed.connect(self.refresh)
         filter_row.addWidget(self.search, 2)
@@ -362,7 +363,7 @@ class StocktakePage(BasePage):
         self.clear_filters = ghost_button("مسح الفلاتر")
         self.clear_filters.clicked.connect(self._clear_filters)
         filter_row.addWidget(self.clear_filters)
-        filters.body.addLayout(filter_row)
+        filters.body.addWidget(filter_row)
         layout.addWidget(filters)
 
         self.table = QTableWidget()
@@ -381,18 +382,20 @@ class StocktakePage(BasePage):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(10)
 
-        top = QHBoxLayout()
+        top = make_flow_bar()
         self.back_button = ghost_button("← قائمة الجلسات")
         self.back_button.clicked.connect(lambda: self.views.setCurrentIndex(0))
         top.addWidget(self.back_button)
         self.detail_title = QLabel("لم تُفتح جلسة")
         self.detail_title.setObjectName("SectionTitle")
+        self.detail_title.setWordWrap(True)
         top.addWidget(self.detail_title)
         self.detail_status = QLabel("")
         self.detail_status.setStyleSheet("font-weight: 700;")
+        self.detail_status.setWordWrap(True)
         top.addWidget(self.detail_status)
         top.addStretch(1)
-        layout.addLayout(top)
+        layout.addWidget(top)
 
         self.banner = QLabel("")
         self.banner.setWordWrap(True)
@@ -400,14 +403,16 @@ class StocktakePage(BasePage):
         layout.addWidget(self.banner)
 
         self.info_card = Card()
-        info_row = QHBoxLayout()
+        info_row = make_flow_bar()
         self.info_user = QLabel("")
         self.info_snapshot = QLabel("")
         self.info_scope = QLabel("")
         self.info_lines = QLabel("")
         for label in (self.info_user, self.info_snapshot, self.info_scope, self.info_lines):
+            label.setWordWrap(True)
+            set_expanding(label)
             info_row.addWidget(label, 1)
-        self.info_card.body.addLayout(info_row)
+        self.info_card.body.addWidget(info_row)
         layout.addWidget(self.info_card)
 
         self.tabs = QTabWidget()
@@ -425,41 +430,49 @@ class StocktakePage(BasePage):
         layout.setSpacing(8)
 
         entry = Card()
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        row = make_flow_bar()
         row.addWidget(QLabel("الباركود"))
         self.barcode_input = QLineEdit()
         self.barcode_input.setPlaceholderText("امسح الباركود أو اكتبه ثم Enter")
+        self.barcode_input.setMinimumWidth(200)
+        set_expanding(self.barcode_input)
         self.barcode_input.returnPressed.connect(self._submit_barcode)
         row.addWidget(self.barcode_input, 3)
         row.addWidget(QLabel("الكمية"))
         self.quantity_input = QuantityEdit()
+        self.quantity_input.setMinimumWidth(60)
+        self.quantity_input.setMaximumWidth(96)
         self.quantity_input.returnPressed.connect(self._count_selected)
         row.addWidget(self.quantity_input, 1)
         row.addWidget(QLabel("ملاحظات"))
         self.notes_input = QLineEdit()
+        self.notes_input.setMinimumWidth(140)
+        set_expanding(self.notes_input)
         row.addWidget(self.notes_input, 2)
         self.count_button = primary_button("تسجيل العد")
         self.count_button.clicked.connect(self._count_selected)
         row.addWidget(self.count_button)
-        entry.body.addLayout(row)
+        entry.body.addWidget(row)
 
-        self.batch_picker = QFrame()
-        picker_row = QHBoxLayout(self.batch_picker)
-        picker_row.setContentsMargins(0, 0, 0, 0)
+        self.batch_picker = make_flow_bar()
         self.batch_prompt = QLabel("")
-        picker_row.addWidget(self.batch_prompt, 1)
+        self.batch_prompt.setWordWrap(True)
+        set_expanding(self.batch_prompt)
+        self.batch_picker.addWidget(self.batch_prompt, 1)
         self.batch_choice = QComboBox()
-        picker_row.addWidget(self.batch_choice, 1)
+        self.batch_choice.setMinimumWidth(160)
+        set_expanding(self.batch_choice)
+        self.batch_picker.addWidget(self.batch_choice, 1)
         self.batch_confirm = primary_button("تحديد التشغيلة")
         self.batch_confirm.clicked.connect(self._confirm_batch_choice)
-        picker_row.addWidget(self.batch_confirm)
+        self.batch_picker.addWidget(self.batch_confirm)
         self.batch_picker.setVisible(False)
         entry.body.addWidget(self.batch_picker)
         layout.addWidget(entry)
 
         self.progress_label = QLabel("")
         self.progress_label.setObjectName("Muted")
+        self.progress_label.setWordWrap(True)
         layout.addWidget(self.progress_label)
 
         self.count_table = QTableWidget()
@@ -490,7 +503,7 @@ class StocktakePage(BasePage):
             summary.addWidget(card, 1)
         layout.addLayout(summary)
 
-        actions = QHBoxLayout()
+        actions = make_flow_bar()
         self.start_review_button = primary_button("بدء المراجعة")
         self.start_review_button.clicked.connect(self._start_review)
         actions.addWidget(self.start_review_button)
@@ -510,7 +523,7 @@ class StocktakePage(BasePage):
         self.cancel_button.clicked.connect(self._cancel)
         actions.addWidget(self.cancel_button)
         actions.addStretch(1)
-        layout.addLayout(actions)
+        layout.addWidget(actions)
 
         self.review_table = QTableWidget()
         configure_table(self.review_table, REVIEW_HEADERS, stretch=(0, 6))

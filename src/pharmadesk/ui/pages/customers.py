@@ -6,7 +6,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QTableWidget,
@@ -23,6 +22,7 @@ from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.ui.formatting import ledger_entry_text, money_text
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -130,9 +130,10 @@ class CustomerStatementDialog(FormDialog):
             f"{money_text(customer.credit_limit) if customer.credit_limit else 'غير محدد'}"
         )
         summary.setObjectName("StatValue")
+        summary.setWordWrap(True)
         self.form_host.addWidget(summary)
 
-        self.form_host.addWidget(QLabel("حركات الحساب"))
+        self.form_host.addWidget(SectionTitle("حركات الحساب"))
         self.ledger = QTableWidget()
         configure_table(
             self.ledger,
@@ -147,7 +148,7 @@ class CustomerStatementDialog(FormDialog):
         if ok and rows:
             fill_table(self.ledger, _ledger_rows(rows))
 
-        self.form_host.addWidget(QLabel("فواتير آجلة غير مسددة"))
+        self.form_host.addWidget(SectionTitle("فواتير آجلة غير مسددة"))
         self.sales = QTableWidget()
         configure_table(
             self.sales,
@@ -330,16 +331,18 @@ class CustomersPage(BasePage):
             header.add_action(button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث بالاسم أو الهاتف أو الكود")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.returnPressed.connect(self.refresh)
         search_button = primary_button("بحث")
         search_button.clicked.connect(self.refresh)
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         card = Card()
         card.body.addWidget(SectionTitle("قائمة العملاء"))

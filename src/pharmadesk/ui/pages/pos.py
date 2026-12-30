@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QSplitter,
     QTableWidget,
     QWidget,
 )
@@ -44,6 +44,7 @@ from pharmadesk.printing.service import prepare_sale_receipt
 from pharmadesk.ui.formatting import money_text, qty_text, receipt_method_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.pages.dashboard import OpenShiftDialog
+from pharmadesk.ui.responsive import configure_splitter, make_flow_bar, set_expanding
 from pharmadesk.ui.theme import DANGER, SUCCESS, WARNING
 from pharmadesk.ui.widgets import (
     Card,
@@ -90,17 +91,19 @@ class ProductPickerDialog(FormDialog):
         self._detail: ProductDetail | None = None
         self.resize(780, 520)
 
-        search_row = QHBoxLayout()
+        search_row = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
         self.search.setPlaceholderText("ابحث بالاسم أو الكود أو الباركود ثم Enter")
+        self.search.setMinimumWidth(220)
+        set_expanding(self.search)
         self.search.setText(text)
         self.search.returnPressed.connect(self._load)
         search_button = primary_button("بحث")
         search_button.clicked.connect(self._load)
         search_row.addWidget(self.search, 1)
         search_row.addWidget(search_button)
-        self.form_host.addLayout(search_row)
+        self.form_host.addWidget(search_row)
 
         self.table = QTableWidget()
         configure_table(
@@ -112,19 +115,21 @@ class ProductPickerDialog(FormDialog):
         self.table.itemSelectionChanged.connect(self._on_product_selected)
         self.form_host.addWidget(self.table, 1)
 
-        pick_row = QHBoxLayout()
+        pick_row = make_flow_bar()
         pick_row.addWidget(QLabel("الوحدة"))
         self.unit_combo = QComboBox()
-        self.unit_combo.setMinimumWidth(260)
+        self.unit_combo.setMinimumWidth(180)
+        set_expanding(self.unit_combo)
         self.unit_combo.setToolTip("اختر العلبة أو الشريط (الوحدات الفرعية)")
         pick_row.addWidget(self.unit_combo, 1)
         pick_row.addWidget(QLabel("الكمية"))
         self.quantity = QLineEdit("1")
-        self.quantity.setFixedWidth(80)
+        self.quantity.setMinimumWidth(60)
+        self.quantity.setMaximumWidth(96)
         self.quantity.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.quantity.setToolTip("عدد الوحدات المطلوبة من الوحدة المختارة")
         pick_row.addWidget(self.quantity)
-        self.form_host.addLayout(pick_row)
+        self.form_host.addWidget(pick_row)
 
         add_button = primary_button("إضافة إلى الفاتورة")
         add_button.clicked.connect(self._choose)
@@ -310,7 +315,7 @@ class _TenderFormMixin:
         form.addRow("وسيلة الدفع", self.method)
         form.addRow("المبلغ المستلم / المدفوع", self.tendered)
         form.addRow("مرجع الدفع", self.reference)
-        tender_buttons = QHBoxLayout()
+        tender_buttons = make_flow_bar()
         self.add_tender_button = ghost_button("إضافة دفعة للتقسيم")
         self.add_tender_button.clicked.connect(self._add_tender_row)
         self.remove_tender_button = ghost_button("حذف آخر دفعة")
@@ -552,7 +557,7 @@ class BatchPlanDialog(FormDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("الدفعات والصلاحية (FEFO)", parent)
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(520)
         table = QTableWidget()
         configure_table(
             table,
@@ -614,6 +619,7 @@ class PosPage(BasePage):
         self.root.addWidget(header)
 
         self.shift_label = QLabel("")
+        self.shift_label.setWordWrap(True)
         self.root.addWidget(self.shift_label)
 
         self.expiry_banner = QLabel("")
@@ -624,9 +630,11 @@ class PosPage(BasePage):
         self.root.addWidget(self.expiry_banner)
 
         top = Card()
-        scan_row = QHBoxLayout()
+        scan_row = make_flow_bar()
         self.scan = QLineEdit()
         self.scan.setPlaceholderText("امسح الباركود أو اكتب اسم الصنف — F2 للتركيز")
+        self.scan.setMinimumWidth(220)
+        set_expanding(self.scan)
         self.scan.setMinimumHeight(44)
         self.scan.setStyleSheet("font-size: 12pt;")
         self.scan.textChanged.connect(self._on_search_text)
@@ -640,7 +648,7 @@ class PosPage(BasePage):
         scan_row.addWidget(self.scan, 1)
         scan_row.addWidget(search_button)
         scan_row.addWidget(self.pick_button)
-        top.body.addLayout(scan_row)
+        top.body.addWidget(scan_row)
 
         self.suggestions = QListWidget()
         self.suggestions.setObjectName("SearchResults")
@@ -657,10 +665,11 @@ class PosPage(BasePage):
         self.last_item_label.setVisible(False)
         top.body.addWidget(self.last_item_label)
 
-        customer_row = QHBoxLayout()
+        customer_row = make_flow_bar()
         customer_row.addWidget(QLabel("العميل (F6)"))
         self.customer = QComboBox()
-        self.customer.setMinimumWidth(240)
+        self.customer.setMinimumWidth(180)
+        set_expanding(self.customer)
         self.customer.currentIndexChanged.connect(self._on_customer_changed)
         customer_row.addWidget(self.customer, 1)
         self.add_customer_button = ghost_button("+ عميل")
@@ -670,12 +679,13 @@ class PosPage(BasePage):
         customer_row.addWidget(self.add_customer_button)
         self.customer_hint = QLabel("")
         self.customer_hint.setObjectName("Muted")
+        self.customer_hint.setWordWrap(True)
         customer_row.addWidget(self.customer_hint)
-        top.body.addLayout(customer_row)
+        top.body.addWidget(customer_row)
         self.root.addWidget(top)
 
-        body = QHBoxLayout()
-        body.setSpacing(12)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setObjectName("PosSplitter")
         cart_card = Card()
         cart_card.body.addWidget(SectionTitle("الفاتورة"))
         self.table = QTableWidget()
@@ -687,9 +697,10 @@ class PosPage(BasePage):
         self.table.itemSelectionChanged.connect(self._sync_quantity)
         cart_card.body.addWidget(self.table, 1)
 
-        controls = QHBoxLayout()
+        controls = make_flow_bar()
         self.quantity = QLineEdit()
-        self.quantity.setFixedWidth(80)
+        self.quantity.setMinimumWidth(60)
+        self.quantity.setMaximumWidth(96)
         self.quantity.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.quantity.setPlaceholderText("الكمية")
         self.quantity.setToolTip("اكتب الكمية ثم Enter — F4")
@@ -710,10 +721,11 @@ class PosPage(BasePage):
         for widget in (plus, minus, self.quantity, apply_quantity, discount, batches, remove):
             controls.addWidget(widget)
         controls.addStretch(1)
-        cart_card.body.addLayout(controls)
-        body.addWidget(cart_card, 3)
+        cart_card.body.addWidget(controls)
+        body.addWidget(cart_card)
 
         side = Card()
+        side.setMinimumWidth(200)
         side.body.addWidget(SectionTitle("الإجمالي"))
         self.lines_count = QLabel("0 صنف")
         self.lines_count.setObjectName("Muted")
@@ -747,8 +759,9 @@ class PosPage(BasePage):
         self.open_shift_button.clicked.connect(self._open_shift)
         side.body.addWidget(self.open_shift_button)
         side.body.addStretch(1)
-        body.addWidget(side, 1)
-        self.root.addLayout(body, 1)
+        body.addWidget(side)
+        configure_splitter(body, stretch=(3, 1), sizes=(720, 260))
+        self.root.addWidget(body, 1)
 
         QShortcut(QKeySequence("F1"), self).activated.connect(self._show_shortcuts)
         QShortcut(QKeySequence("F2"), self).activated.connect(self._focus_scan)

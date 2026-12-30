@@ -5,7 +5,6 @@ from __future__ import annotations
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -18,6 +17,7 @@ from pharmadesk.application.dto import UserRow
 from pharmadesk.application.permissions import ADMIN_USERS, Actor
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -195,16 +195,18 @@ class UsersPage(BasePage):
 
         roles_card = Card()
         roles_card.body.addWidget(SectionTitle("الأدوار والصلاحيات"))
-        role_row = QHBoxLayout()
+        role_row = make_flow_bar()
         role_row.addWidget(QLabel("الدور"))
         self.role_combo = QComboBox()
+        self.role_combo.setMinimumWidth(220)
+        set_expanding(self.role_combo)
         ok, roles = attempt_value(self, container.auth.roles)
         if ok and roles:
             for code, name in roles:
                 self.role_combo.addItem(name, code)
         self.role_combo.currentIndexChanged.connect(lambda _index: self._load_permissions())
         role_row.addWidget(self.role_combo, 1)
-        roles_card.body.addLayout(role_row)
+        roles_card.body.addWidget(role_row)
         self.permissions_table = QTableWidget()
         configure_table(self.permissions_table, ["الصلاحية", "الوصف"], stretch=(1,))
         roles_card.body.addWidget(self.permissions_table)

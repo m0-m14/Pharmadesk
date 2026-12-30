@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QFrame,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -48,6 +47,7 @@ from pharmadesk.domain.quantity import Quantity
 from pharmadesk.domain.text import normalize_digits
 from pharmadesk.ui.formatting import qty_text, unit_money_text
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import configure_splitter, make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -81,8 +81,8 @@ class ProductDialog(FormDialog):
         self.container = container
         self.detail = detail
         self.product_id: int | None = None
-        self.setMinimumWidth(580)
-        self.resize(700, 820)
+        self.setMinimumWidth(520)
+        self.resize(680, 740)
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -163,7 +163,7 @@ class ProductDialog(FormDialog):
         )
         self.ingredients.setMinimumHeight(130)
         self.form_host.addWidget(self.ingredients)
-        ingredient_buttons = QHBoxLayout()
+        ingredient_buttons = make_flow_bar()
         add_ingredient = ghost_button("إضافة مادة")
         add_ingredient.clicked.connect(self._add_ingredient_row)
         remove_ingredient = ghost_button("حذف مادة")
@@ -171,12 +171,13 @@ class ProductDialog(FormDialog):
         ingredient_buttons.addWidget(add_ingredient)
         ingredient_buttons.addWidget(remove_ingredient)
         ingredient_buttons.addStretch(1)
-        self.form_host.addLayout(ingredient_buttons)
+        self.form_host.addWidget(ingredient_buttons)
         if detail is not None:
             for ingredient in detail.ingredients:
                 self._append_ingredient(ingredient.name, ingredient.strength_text)
             note = QLabel("تغيير السعر يتم من زر «تغيير السعر» لأغراض التدقيق.")
             note.setObjectName("Muted")
+            note.setWordWrap(True)
             self.form_host.addWidget(note)
         else:
             self._append_ingredient("", "")
@@ -545,14 +546,16 @@ class BarcodeTestDialog(FormDialog):
     def __init__(self, container: AppContainer, parent: QWidget | None = None) -> None:
         super().__init__("اختبار باركود", parent)
         self.container = container
-        row = QHBoxLayout()
+        row = make_flow_bar()
         self.code = QLineEdit()
         self.code.setPlaceholderText("الصق أو امسح الباركود ثم اضغط تحقق")
+        self.code.setMinimumWidth(180)
+        set_expanding(self.code)
         check = primary_button("تحقق")
         check.clicked.connect(self._check)
         row.addWidget(self.code, 1)
         row.addWidget(check)
-        self.form_host.addLayout(row)
+        self.form_host.addWidget(row)
         self.result_label = QLabel("")
         self.result_label.setWordWrap(True)
         self.form_host.addWidget(self.result_label)
@@ -588,8 +591,8 @@ class AlternativesDialog(FormDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("بدائل داخل الكتالوج — ليست توصية سريرية", parent)
-        self.setMinimumSize(820, 420)
-        self.resize(940, 480)
+        self.setMinimumSize(620, 360)
+        self.resize(920, 480)
         note = QLabel(
             "هذه مقارنة آلية بين أصناف كتالوجك فقط: تتطلب تطابق المواد الفعالة وتركيزاتها "
             "والشكل الصلب وطريق الاستخدام عند وجوده. لا تعتمد على الاسم التجاري أو رمز ATC، "
@@ -641,8 +644,8 @@ class PriceHistoryDialog(FormDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(f"تاريخ الأسعار — {product_name}", parent)
-        self.setMinimumSize(820, 400)
-        self.resize(940, 470)
+        self.setMinimumSize(620, 340)
+        self.resize(920, 470)
         price_rows = [row for row in rows if row.kind == "بيع"]
         cost_rows = [row for row in rows if row.kind == "شراء"]
         note = QLabel(
@@ -734,9 +737,10 @@ class ProductsPage(BasePage):
         header.add_action(self.test_button)
         self.root.addWidget(header)
 
-        toolbar = QHBoxLayout()
+        toolbar = make_flow_bar()
         self.search = QLineEdit()
         self.search.setProperty("scanner_passthrough", True)
+        self.search.setMinimumWidth(220)
         self.search.setPlaceholderText("ابحث بالاسم أو الكود أو الباركود")
         self.search.returnPressed.connect(self.refresh)
         self.include_inactive = QCheckBox("إظهار غير النشط")
@@ -766,9 +770,10 @@ class ProductsPage(BasePage):
         toolbar.addWidget(self.trade_filter)
         toolbar.addWidget(self.include_inactive)
         toolbar.addWidget(search_button)
-        self.root.addLayout(toolbar)
+        self.root.addWidget(toolbar)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = splitter
         self.table = QTableWidget()
         configure_table(
             self.table,
@@ -783,7 +788,7 @@ class ProductsPage(BasePage):
                 "التداول",
                 "المصدر",
             ],
-            stretch=(0, 1),
+            stretch=(0,),
         )
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.doubleClicked.connect(lambda _index: self._edit())
@@ -809,12 +814,14 @@ class ProductsPage(BasePage):
         details.body.addWidget(self.name_label)
         details.body.addWidget(self.meta_label)
 
-        details.body.addWidget(QLabel("المواد الفعالة"))
+        ingredients_title = QLabel("المواد الفعالة")
+        ingredients_title.setWordWrap(True)
+        details.body.addWidget(ingredients_title)
         self.ingredients_table = QTableWidget()
         configure_table(self.ingredients_table, ["المادة الفعالة", "التركيز"], stretch=(0,))
         self.ingredients_table.setMaximumHeight(130)
         details.body.addWidget(self.ingredients_table)
-        ingredient_buttons = QHBoxLayout()
+        ingredient_buttons = make_flow_bar()
         self.alternatives_button = ghost_button("بدائل داخل الكتالوج")
         self.alternatives_button.clicked.connect(self._show_alternatives)
         self.price_history_button = ghost_button("تاريخ الأسعار")
@@ -822,9 +829,11 @@ class ProductsPage(BasePage):
         ingredient_buttons.addWidget(self.alternatives_button)
         ingredient_buttons.addWidget(self.price_history_button)
         ingredient_buttons.addStretch(1)
-        details.body.addLayout(ingredient_buttons)
+        details.body.addWidget(ingredient_buttons)
 
-        details.body.addWidget(QLabel("الوحدات والأسعار"))
+        units_title = QLabel("الوحدات والأسعار")
+        units_title.setWordWrap(True)
+        details.body.addWidget(units_title)
         self.units_table = QTableWidget()
         configure_table(
             self.units_table,
@@ -834,7 +843,7 @@ class ProductsPage(BasePage):
         self.units_table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.units_table.setMinimumHeight(110)
         details.body.addWidget(self.units_table)
-        unit_buttons = QHBoxLayout()
+        unit_buttons = make_flow_bar()
         add_unit = ghost_button("إضافة وحدة")
         add_unit.clicked.connect(self._add_unit)
         change_price = ghost_button("تغيير السعر")
@@ -842,14 +851,16 @@ class ProductsPage(BasePage):
         unit_buttons.addWidget(add_unit)
         unit_buttons.addWidget(change_price)
         unit_buttons.addStretch(1)
-        details.body.addLayout(unit_buttons)
+        details.body.addWidget(unit_buttons)
 
-        details.body.addWidget(QLabel("الباركود"))
-        barcode_card = QHBoxLayout()
-        barcode_card.setSpacing(8)
+        barcode_title = QLabel("الباركود")
+        barcode_title.setWordWrap(True)
+        details.body.addWidget(barcode_title)
+        barcode_card = make_flow_bar()
         self.barcode_label = QLabel("—")
         self.barcode_label.setObjectName("StatValue")
         self.barcode_label.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.barcode_label.setMinimumWidth(120)
         self.barcode_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
@@ -864,7 +875,7 @@ class ProductsPage(BasePage):
         barcode_card.addWidget(self.barcode_label, 1)
         barcode_card.addWidget(self.copy_barcode_button)
         barcode_card.addWidget(self.print_barcode_button)
-        details.body.addLayout(barcode_card)
+        details.body.addWidget(barcode_card)
         self.barcodes_table = QTableWidget()
         configure_table(
             self.barcodes_table,
@@ -875,7 +886,7 @@ class ProductsPage(BasePage):
         self.barcodes_table.setMinimumHeight(90)
         self.barcodes_table.itemSelectionChanged.connect(self._barcode_row_selected)
         details.body.addWidget(self.barcodes_table)
-        barcode_buttons = QHBoxLayout()
+        barcode_buttons = make_flow_bar()
         add_barcode = ghost_button("إضافة باركود")
         add_barcode.clicked.connect(self._add_barcode)
         self.generate_barcode_button = ghost_button("توليد باركود داخلي")
@@ -886,18 +897,22 @@ class ProductsPage(BasePage):
         barcode_buttons.addWidget(self.generate_barcode_button)
         barcode_buttons.addWidget(delete_barcode)
         barcode_buttons.addStretch(1)
-        details.body.addLayout(barcode_buttons)
+        details.body.addWidget(barcode_buttons)
         details.body.addStretch(1)
-        details.setMinimumWidth(420)
+        details.setMinimumWidth(280)
+        details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         details_scroll = QScrollArea()
+        details_scroll.setObjectName("ProductDetailsScroll")
         details_scroll.setWidgetResizable(True)
         details_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         details_scroll.setWidget(details)
-        details_scroll.setMinimumWidth(430)
+        details_scroll.setMinimumWidth(300)
+        details_scroll.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
         splitter.addWidget(details_scroll)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
+        configure_splitter(splitter, stretch=(3, 2), sizes=(720, 420))
         self.root.addWidget(splitter, 1)
 
         can_edit = self.actor.can(CATALOGUE_EDIT)

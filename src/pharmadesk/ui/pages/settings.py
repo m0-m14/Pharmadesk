@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QScrollArea,
@@ -31,6 +30,7 @@ from pharmadesk.application.printing.paper import (
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.infrastructure.persistence.session import APP_VERSION
 from pharmadesk.ui.pages.base import BasePage
+from pharmadesk.ui.responsive import make_flow_bar, set_expanding
 from pharmadesk.ui.widgets import (
     Card,
     FormDialog,
@@ -67,7 +67,7 @@ class UpdatePreviewDialog(FormDialog):
         super().__init__(f"تحديث البرنامج — الإصدار {preview.new_version}", parent)
         self.preview = preview
         self.confirm_requested = False
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(480)
 
         form = QFormLayout()
         self.current_version_label = QLabel(preview.current_version)
@@ -212,9 +212,11 @@ class SettingsPage(BasePage):
         )
         self.show_tax = QCheckBox("إظهار سطر الضريبة في الإيصال")
         self.show_discount = QCheckBox("إظهار سطر الخصم في الإيصال")
-        ext_row = QHBoxLayout()
+        ext_row = make_flow_bar()
         self.external_dir = QLineEdit()
         self.external_dir.setPlaceholderText("مسار مجلد خارجي أو فلاشة/قرص آخر (اختياري)")
+        self.external_dir.setMinimumWidth(200)
+        set_expanding(self.external_dir)
         self.external_browse = ghost_button("استعراض")
         self.external_browse.clicked.connect(self._browse_external_dir)
         ext_row.addWidget(self.external_dir, 1)
@@ -239,6 +241,7 @@ class SettingsPage(BasePage):
             "السياسة: 30 نسخة يومية + 12 شهرية + نسخة خارجية. قيمة 0 تعطل الحذف لتلك الفئة."
         )
         retention_note.setObjectName("Muted")
+        retention_note.setWordWrap(True)
         operations.body.addWidget(retention_note)
         calibration_note = QLabel(
             "عرض الطباعة هو العرض الفعلي القابل للطباعة بعد قياسه على الطابعة الحقيقية. "
@@ -290,13 +293,14 @@ class SettingsPage(BasePage):
         about = Card()
         about.body.addWidget(SectionTitle("حول البرنامج وتحديث النظام"))
         self.current_version_label = QLabel(f"إصدار البرنامج الحالي: {APP_VERSION}")
+        self.current_version_label.setWordWrap(True)
         about.body.addWidget(self.current_version_label)
         self.update_button = primary_button("تحديث البرنامج من ملف ZIP")
         self.update_button.clicked.connect(self._choose_update_zip)
-        update_row = QHBoxLayout()
+        update_row = make_flow_bar()
         update_row.addWidget(self.update_button)
         update_row.addStretch(1)
-        about.body.addLayout(update_row)
+        about.body.addWidget(update_row)
         self.update_status_label = QLabel("لم يتم بدء أي تحديث للبرنامج في هذه الجلسة.")
         self.update_status_label.setObjectName("Muted")
         self.update_status_label.setWordWrap(True)
