@@ -28,6 +28,7 @@ owner-tools/private-keys/
 demo/.devdata/
 owner-tools/eg_drugs.csv
 owner-tools/catalog_eg_v1.csv
+owner-tools/issued-licenses.csv
 
 # Build output: only the signed catalogue packages and manifest are published
 dist/*

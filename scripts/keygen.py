@@ -33,6 +33,7 @@ if str(SRC) not in sys.path:
 
 from pharmadesk.application.license_key import PUBLIC_KEY_HEX  # noqa: E402
 from pharmadesk.application.licensing import (  # noqa: E402
+    LicensePayload,
     decode_and_verify_license,
     encode_license,
     machine_fingerprint,
@@ -42,6 +43,65 @@ from pharmadesk.domain.ed25519 import generate_seed, public_key_from_seed  # noq
 DEFAULT_KEY_DIR = ROOT / "owner-tools" / "private-keys"
 DEFAULT_SEED_FILE = DEFAULT_KEY_DIR / "ed25519_private.key"
 LICENSE_KEY_PY = SRC / "pharmadesk" / "application" / "license_key.py"
+
+
+def load_private_seed(seed_path: str | Path = DEFAULT_SEED_FILE) -> bytes:
+    """Load and validate the owner's 32-byte Ed25519 license seed."""
+    path = Path(seed_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Private seed not found at {path}. Run 'init' first.")
+    raw = path.read_text(encoding="utf-8").strip()
+    try:
+        seed = bytes.fromhex(raw)
+    except ValueError as exc:
+        raise ValueError("Private seed must be 64 hex characters.") from exc
+    if len(seed) != 32:
+        raise ValueError("Private seed must be 32 bytes (64 hex characters).")
+    return seed
+
+
+def issue_license_key(
+    seed: bytes,
+    *,
+    customer: str,
+    machine_id: str,
+    issued: date | None = None,
+    days: int | None = None,
+    expires: str | None = None,
+    tier: str = "standard",
+) -> tuple[str, str | None]:
+    """Sign and return ``(key, expires_at)`` using the existing encoder logic."""
+    issued_date = issued or date.today()
+    expires_at: str | None = None
+    if expires:
+        expires_at = date.fromisoformat(expires).isoformat()
+    elif days is not None:
+        if days <= 0:
+            raise ValueError("--days must be positive.")
+        expires_at = (issued_date + timedelta(days=days)).isoformat()
+    key = encode_license(
+        seed,
+        customer=customer,
+        machine_id=machine_id,
+        issued_at=issued_date.isoformat(),
+        expires_at=expires_at,
+        tier=tier,
+    )
+    return key, expires_at
+
+
+def verify_license_key(key_text: str, public_key_hex: str = "") -> LicensePayload | None:
+    """Verify a license key with the supplied or embedded public key."""
+    raw_hex = public_key_hex.strip() or PUBLIC_KEY_HEX.strip()
+    if not raw_hex:
+        return None
+    try:
+        public_key = bytes.fromhex(raw_hex)
+    except ValueError:
+        return None
+    if len(public_key) != 32:
+        return None
+    return decode_and_verify_license(key_text, public_key=public_key)
 
 
 def _write_public_key_module(public_key_hex: str) -> None:
@@ -78,41 +138,28 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_issue(args: argparse.Namespace) -> int:
-    seed_path = Path(args.seed_file)
-    if not seed_path.is_file():
-        print(f"ERROR: Private seed not found at {seed_path}. Run 'init' first.")
+    try:
+        seed = load_private_seed(args.seed_file)
+        key, _expires_at = issue_license_key(
+            seed,
+            customer=args.customer,
+            machine_id=args.machine_id,
+            days=args.days,
+            expires=args.expires,
+            tier=args.tier,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}")
         return 1
-    seed = bytes.fromhex(seed_path.read_text(encoding="utf-8").strip())
-    issued = date.today()
-    expires_at: str | None = None
-    if args.expires:
-        expires_at = date.fromisoformat(args.expires).isoformat()
-    elif args.days is not None:
-        if args.days <= 0:
-            print("ERROR: --days must be positive.")
-            return 1
-        expires_at = (issued + timedelta(days=args.days)).isoformat()
-    key = encode_license(
-        seed,
-        customer=args.customer,
-        machine_id=args.machine_id,
-        issued_at=issued.isoformat(),
-        expires_at=expires_at,
-        tier=args.tier,
-    )
     print(key)
     return 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    if args.public_key:
-        pub = bytes.fromhex(args.public_key.strip())
-    elif PUBLIC_KEY_HEX.strip():
-        pub = bytes.fromhex(PUBLIC_KEY_HEX.strip())
-    else:
+    if not args.public_key.strip() and not PUBLIC_KEY_HEX.strip():
         print("ERROR: No public key provided or embedded.")
         return 1
-    payload = decode_and_verify_license(args.key, public_key=pub)
+    payload = verify_license_key(args.key, args.public_key)
     if payload is None:
         print("INVALID")
         return 1

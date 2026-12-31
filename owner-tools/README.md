@@ -5,6 +5,13 @@
 - `private-keys/` — المفاتيح الخاصة (مفتاح الترخيص `ed25519_private.key` ومفتاح
   الكتالوج `catalog_ed25519_private.key` ومفتاح تحديث البرنامج
   `update_ed25519_private.key`). لا تشاركها ولا ترفعها لأي مكان.
+- `license_manager_gui.py` و `Run-License-Manager.bat` — أداة المالك الرسومية لإصدار
+  تراخيص MS PharmaDesk الأوفلاين: توليد مفتاح موقع، نسخ المفتاح، نسخ رسالة واتساب جاهزة،
+  التحقق من أي مفتاح، وسجل محلي للتراخيص الصادرة في `owner-tools/issued-licenses.csv`.
+  شغّلها بالنقر المزدوج على `Run-License-Manager.bat` أو عبر:
+  `.\.venv\Scripts\python.exe owner-tools\license_manager_gui.py`.
+  الأداة ومفتاحها الخاص خارج `src/` ولا يدخلان في PyInstaller أو المثبّت أو حزمة التحديث،
+  وسجل التراخيص الصادرة مستثنى من git.
 - `catalog_template.csv` — قالب شيت الأدوية (Excel/CSV) بأعمدة الأداة.
 - `convert_eg_drugs.py` — يحوّل `eg_drugs.csv` إلى `catalog_eg_v1.csv` بصيغة الأداة.
 - `sources.json` — قائمة المصادر المرتّبة (الأساسي ثم الاحتياطي) لعملية التحديث التلقائي.

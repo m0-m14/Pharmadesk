@@ -64,7 +64,9 @@ def test_license_encode_decode_and_tamper_rejection() -> None:
     assert payload.expires_at == "2027-12-01"
 
     assert decode_and_verify_license(key, public_key=other_pub) is None
-    assert decode_and_verify_license(key[:-2] + "AA", public_key=pub) is None
+    tampered = key[:-10] + ("A" if key[-10] != "A" else "B") + key[-9:]
+    assert tampered != key
+    assert decode_and_verify_license(tampered, public_key=pub) is None
     assert decode_and_verify_license("invalid-key", public_key=pub) is None
 
 

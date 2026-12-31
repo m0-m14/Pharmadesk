@@ -247,3 +247,43 @@ def test_private_update_key_stays_ignored_by_git() -> None:
     assert "owner-tools/private-keys/" in ignore
     assert "*.key" in ignore
     assert "*.db" in ignore
+
+
+def test_owner_license_manager_stays_outside_customer_builds() -> None:
+    owner_dir = ROOT / "owner-tools"
+    gui = owner_dir / "license_manager_gui.py"
+    launcher = owner_dir / "Run-License-Manager.bat"
+    assert gui.is_file()
+    assert launcher.is_file()
+    assert ".venv\\Scripts\\python.exe" in launcher.read_text(encoding="utf-8")
+    assert "license_manager_gui.py" in launcher.read_text(encoding="utf-8")
+    assert list((ROOT / "src").rglob("license_manager_gui.py")) == []
+    assert list((ROOT / "src").rglob("*.key")) == []
+
+    build_inputs = (
+        "pharmadesk.spec",
+        "updater.spec",
+        "acceptance.spec",
+        "pharmadesk.iss",
+        "entrypoint.py",
+        "updater_entry.py",
+        "acceptance_entry.py",
+        "build.ps1",
+    )
+    for name in build_inputs:
+        text = _spec(name)
+        for forbidden in (
+            "license_manager_gui",
+            "Run-License-Manager",
+            "owner-tools/private-keys",
+            "ed25519_private.key",
+            "issued-licenses",
+        ):
+            assert forbidden not in text, (name, forbidden)
+
+    ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "owner-tools/issued-licenses.csv" in ignore
+
+    owner_readme = (owner_dir / "README.md").read_text(encoding="utf-8")
+    for fragment in ("license_manager_gui.py", "Run-License-Manager.bat", "issued-licenses.csv"):
+        assert fragment in owner_readme
