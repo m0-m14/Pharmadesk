@@ -97,6 +97,10 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "catalog.auto_check_enabled": True,
     "catalog.online_url": DEFAULT_CATALOG_URL,
     "catalog.auto_apply_enabled": False,
+    "daily_report.branch_name": "",
+    "daily_report.whatsapp_phone": "",
+    "daily_report.telegram_bot_token": "",
+    "daily_report.telegram_chat_id": "",
     "ui.sidebar.mode": "expanded",
 }
 

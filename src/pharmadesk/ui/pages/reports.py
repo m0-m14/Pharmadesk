@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pharmadesk.application.daily_report import export_branch_summary_file
 from pharmadesk.application.dto import (
     ExpiryReportRow,
     FinancialSummary,
@@ -25,6 +26,10 @@ from pharmadesk.application.dto import (
 from pharmadesk.application.permissions import REPORTS_COST, REPORTS_VIEW
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.quantity import Quantity
+from pharmadesk.ui.daily_report_dialog import (
+    DailyReportDialog,
+    MergeBranchReportsDialog,
+)
 from pharmadesk.ui.formatting import direction_text, money_text, qty_text, status_text
 from pharmadesk.ui.pages.base import BasePage
 from pharmadesk.ui.responsive import make_flow_bar
@@ -33,6 +38,7 @@ from pharmadesk.ui.widgets import (
     IsoDateEdit,
     PageHeader,
     SectionTitle,
+    attempt,
     attempt_value,
     configure_table,
     fill_table,
@@ -60,6 +66,15 @@ class ReportsPage(BasePage):
         self.export_button.clicked.connect(self._export)
         self.refresh_button = primary_button("عرض التقارير")
         self.refresh_button.clicked.connect(self.refresh)
+        self.daily_button = primary_button("مشاركة تقرير اليوم (واتساب / Telegram)")
+        self.daily_button.clicked.connect(self._open_daily_report)
+        self.daily_export_button = ghost_button("تصدير ملخص الفرع (JSON)")
+        self.daily_export_button.clicked.connect(self._export_daily_json)
+        self.merge_button = ghost_button("دمج ملخصات الفروع")
+        self.merge_button.clicked.connect(self._open_merge)
+        header.add_action(self.daily_button)
+        header.add_action(self.daily_export_button)
+        header.add_action(self.merge_button)
         header.add_action(self.export_button)
         header.add_action(self.refresh_button)
         self.root.addWidget(header)
@@ -98,6 +113,9 @@ class ReportsPage(BasePage):
 
         self.can_view = self.actor.can(REPORTS_VIEW)
         self.export_button.setVisible(self.can_view)
+        self.daily_button.setVisible(self.can_view)
+        self.daily_export_button.setVisible(self.can_view)
+        self.merge_button.setVisible(self.can_view)
         self.show_cost = self.actor.can(REPORTS_COST)
         # Tabs are loaded lazily: filling thousands of QTableWidget rows for
         # hidden tabs on every open is what made the page take over a second.
@@ -519,6 +537,32 @@ class ReportsPage(BasePage):
                 for business_date, direction, category, amount in rows
             ],
         )
+
+    # ----------------------------------------------------------- daily report
+    def _open_daily_report(self) -> None:
+        DailyReportDialog(self.container, self).exec()
+
+    def _export_daily_json(self) -> None:
+        ok, report = attempt_value(
+            self, lambda: self.container.reports.daily_report(self.actor)
+        )
+        if not ok or report is None:
+            return
+        suggested = f"branch-summary-{report.business_date}.json"
+        target, _filter = QFileDialog.getSaveFileName(
+            self, "تصدير ملخص الفرع (JSON)", suggested, "JSON (*.json)"
+        )
+        if not target:
+            return
+        path = Path(target)
+        if path.suffix.lower() != ".json":
+            path = path.with_suffix(".json")
+        exported = attempt(self, lambda: export_branch_summary_file(path, report))
+        if exported:
+            self.notify(f"تم تصدير ملخص الفرع إلى: {path}")
+
+    def _open_merge(self) -> None:
+        MergeBranchReportsDialog(self.container, self).exec()
 
     # ---------------------------------------------------------------- export
     def _export(self) -> None:

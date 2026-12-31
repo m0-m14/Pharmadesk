@@ -9,6 +9,12 @@ from typing import cast
 
 from sqlalchemy import and_, func, select
 
+from pharmadesk.application.daily_report import (
+    DailyClosedShift,
+    DailyReport,
+    format_daily_report,
+    send_telegram_message,
+)
 from pharmadesk.application.dto import (
     DashboardData,
     ExpiryReportRow,
@@ -17,10 +23,11 @@ from pharmadesk.application.dto import (
     SalesReportRow,
     StockReportRow,
 )
+from pharmadesk.application.errors import ValidationError
 from pharmadesk.application.permissions import REPORTS_COST, REPORTS_VIEW, Actor, require
 from pharmadesk.application.sql_utils import money_from_sum, quantity_from_sum
 from pharmadesk.application.stock_queries import sellable_by_product, sellable_condition
-from pharmadesk.domain.clock import Clock, SystemClock
+from pharmadesk.domain.clock import Clock, SystemClock, local_now
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.pricing import allocate_proportionally
 from pharmadesk.domain.quantity import Quantity
@@ -31,6 +38,7 @@ from pharmadesk.infrastructure.persistence.models import (
     CustomerLedger,
     CustomerPayment,
     Expense,
+    Payment,
     Product,
     Sale,
     SaleItem,
@@ -39,6 +47,7 @@ from pharmadesk.infrastructure.persistence.models import (
     SaleReturnItem,
     Shift,
     Supplier,
+    User,
 )
 from pharmadesk.infrastructure.persistence.session import (
     Database,
@@ -170,6 +179,163 @@ class ReportService:
                 product_count=int(product_count or 0),
                 shift_open=shift_open,
             )
+
+    def daily_report(
+        self, actor: Actor, *, business_date: str | None = None
+    ) -> DailyReport:
+        """Build the shareable daily management report for one business day."""
+        require(actor, REPORTS_VIEW)
+        day = business_date or self._clock.today().isoformat()
+        try:
+            date.fromisoformat(day)
+        except ValueError as exc:
+            raise ValidationError("تاريخ التقرير اليومي غير صالح") from exc
+        today = self._clock.today()
+        today_iso = today.isoformat()
+        with self._db.read() as session:
+            branch_name = str(get_setting(session, "daily_report.branch_name", "") or "").strip()
+            if not branch_name:
+                branch_name = (
+                    str(get_setting(session, "pharmacy.name", "صيدلية") or "").strip()
+                    or "صيدلية"
+                )
+            sales_row = session.execute(
+                select(
+                    func.count(Sale.id),
+                    func.coalesce(func.sum(Sale.total), 0),
+                ).where(Sale.status == "posted", Sale.business_date == day)
+            ).one()
+            sales_count = int(sales_row[0] or 0)
+            sales_total = money_from_sum(sales_row[1])
+            credit_sales = money_from_sum(
+                session.scalar(
+                    select(func.coalesce(func.sum(Sale.total), 0)).where(
+                        Sale.status == "posted",
+                        Sale.business_date == day,
+                        Sale.type == "credit",
+                    )
+                )
+            )
+            cash_invoices_total = money_from_sum(
+                session.scalar(
+                    select(func.coalesce(func.sum(Sale.total), 0)).where(
+                        Sale.status == "posted",
+                        Sale.business_date == day,
+                        Sale.type != "credit",
+                    )
+                )
+            )
+            cash_tenders = money_from_sum(
+                session.scalar(
+                    select(func.coalesce(func.sum(Payment.amount), 0))
+                    .join(Sale, Sale.id == Payment.sale_id)
+                    .where(
+                        Sale.status == "posted",
+                        Sale.business_date == day,
+                        Sale.type != "credit",
+                        Payment.direction == "in",
+                        Payment.sale_return_id.is_(None),
+                        Payment.method == "cash",
+                    )
+                )
+            )
+            cash_sales = cash_tenders
+            visa_sales = cash_invoices_total - cash_tenders
+            if visa_sales < Money.zero():
+                # Legacy/corrupt rows must never make a non-cash figure negative.
+                visa_sales = Money.zero()
+            returns_total = money_from_sum(
+                session.scalar(
+                    select(func.coalesce(func.sum(SaleReturn.total), 0)).where(
+                        SaleReturn.status == "posted",
+                        SaleReturn.business_date == day,
+                    )
+                )
+            )
+            expenses_total = money_from_sum(
+                session.scalar(
+                    select(func.coalesce(func.sum(Expense.amount), 0))
+                    .join(Shift, Shift.id == Expense.shift_id)
+                    .where(Shift.business_date == day)
+                )
+            )
+            shift_rows = session.execute(
+                select(Shift, User)
+                .join(User, User.id == Shift.user_id)
+                .where(Shift.business_date == day, Shift.status == "closed")
+                .order_by(Shift.id)
+            ).all()
+            closed_shifts = tuple(
+                DailyClosedShift(
+                    shift_id=shift.id,
+                    user_name=user.full_name if user else "",
+                    opening_float=shift.opening_float,
+                    expected_cash=shift.expected_cash,
+                    counted_cash=shift.counted_cash,
+                    variance=shift.variance,
+                )
+                for shift, user in shift_rows
+            )
+            sellable = (
+                select(
+                    Batch.product_id.label("product_id"),
+                    func.coalesce(func.sum(Batch.qty_on_hand_base), 0).label("sellable"),
+                )
+                .where(sellable_condition(today_iso))
+                .group_by(Batch.product_id)
+                .subquery()
+            )
+            low_stock = session.scalar(
+                select(func.count())
+                .select_from(Product)
+                .outerjoin(sellable, sellable.c.product_id == Product.id)
+                .where(
+                    Product.is_active.is_(True),
+                    Product.min_stock_base > Quantity.zero(),
+                    func.coalesce(sellable.c.sellable, 0) <= Product.min_stock_base,
+                )
+            )
+            warning_days = int(str(get_setting(session, "expiry.warning_days", 90)))
+            horizon = (today + timedelta(days=warning_days)).isoformat()
+            expiring = session.scalar(
+                select(func.count())
+                .select_from(Batch)
+                .where(
+                    Batch.status == "active",
+                    Batch.qty_on_hand_base > Quantity.zero(),
+                    Batch.expiry_date.is_not(None),
+                    Batch.expiry_date >= today_iso,
+                    Batch.expiry_date <= horizon,
+                )
+            )
+        return DailyReport(
+            branch_name=branch_name,
+            business_date=day,
+            generated_at=local_now(self._clock).strftime("%Y-%m-%d %H:%M"),
+            sales_total=sales_total,
+            sales_count=sales_count,
+            cash_sales=cash_sales,
+            visa_sales=visa_sales,
+            credit_sales=credit_sales,
+            returns_total=returns_total,
+            expenses_total=expenses_total,
+            closed_shifts=closed_shifts,
+            low_stock_count=int(low_stock or 0),
+            expiring_count=int(expiring or 0),
+            expiry_warning_days=warning_days,
+        )
+
+    def send_daily_report_telegram(self, actor: Actor, report: DailyReport) -> None:
+        """Send the formatted daily report through the configured Telegram bot."""
+        require(actor, REPORTS_VIEW)
+        with self._db.read() as session:
+            token = str(get_setting(session, "daily_report.telegram_bot_token", "") or "").strip()
+            chat_id = str(get_setting(session, "daily_report.telegram_chat_id", "") or "").strip()
+        if not token or not chat_id:
+            raise ValidationError(
+                "أضف رمز بوت Telegram ومعرّف المحادثة من الإعدادات أولًا"
+            )
+        send_telegram_message(token, chat_id, format_daily_report(report))
 
     def sales_report(
         self, actor: Actor, *, date_from: str, date_to: str, include_cost: bool = True

@@ -35,6 +35,10 @@ from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
 from pharmadesk.ui import responsive
+from pharmadesk.ui.daily_report_dialog import (
+    DailyReportDialog,
+    MergeBranchReportsDialog,
+)
 from pharmadesk.ui.license_dialog import LicenseDialog
 from pharmadesk.ui.login import LoginDialog
 from pharmadesk.ui.main_window import (
@@ -511,6 +515,8 @@ def test_core_dialogs_clamp_and_do_not_clip_across_desktops(
                 container, offer_product, "صنف حوارات العروض"
             ),
         ),
+        ("DailyReportDialog", lambda: DailyReportDialog(container)),
+        ("MergeBranchReportsDialog", lambda: MergeBranchReportsDialog(container)),
     ]
 
     for label, width, height in DIALOG_DESKTOPS:

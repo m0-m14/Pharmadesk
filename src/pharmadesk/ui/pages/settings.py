@@ -180,6 +180,33 @@ class SettingsPage(BasePage):
         pharmacy.body.addLayout(form)
         layout.addWidget(pharmacy)
 
+        daily = Card()
+        daily.body.addWidget(SectionTitle("التقرير اليومي ومشاركته"))
+        daily_form = QFormLayout()
+        self.daily_branch = QLineEdit()
+        self.daily_branch.setPlaceholderText("اتركه فارغًا لاستخدام اسم الصيدلية")
+        self.daily_whatsapp = QLineEdit()
+        self.daily_whatsapp.setPlaceholderText("01xxxxxxxxx — اختياري لفتح واتساب على رقم محدد")
+        self.telegram_token = QLineEdit()
+        self.telegram_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.telegram_token.setPlaceholderText("رمز بوت Telegram من BotFather — اختياري")
+        self.telegram_chat = QLineEdit()
+        self.telegram_chat.setPlaceholderText("معرّف المحادثة أو المجموعة — اختياري")
+        daily_form.addRow("اسم الفرع في التقرير", self.daily_branch)
+        daily_form.addRow("رقم واتساب المدير", self.daily_whatsapp)
+        daily_form.addRow("رمز بوت Telegram", self.telegram_token)
+        daily_form.addRow("معرّف محادثة Telegram", self.telegram_chat)
+        daily.body.addLayout(daily_form)
+        daily_note = QLabel(
+            "يُستخدم اسم الفرع في ملخص الفرع JSON ورسالة المشاركة. إرسال Telegram يحتاج "
+            "رمز البوت ومعرّف المحادثة؛ وبدونهما يمكن النسخ أو فتح واتساب. لا يحتوي "
+            "الملف المصدَّر على بيانات عملاء أو تكلفة."
+        )
+        daily_note.setObjectName("Muted")
+        daily_note.setWordWrap(True)
+        daily.body.addWidget(daily_note)
+        layout.addWidget(daily)
+
         scanner = Card()
         scanner.body.addWidget(SectionTitle("قارئ الباركود (Wedge)"))
         scanner_form = QFormLayout()
@@ -353,6 +380,10 @@ class SettingsPage(BasePage):
                 self.license_no,
                 self.cr_no,
                 self.tax_id,
+                self.daily_branch,
+                self.daily_whatsapp,
+                self.telegram_token,
+                self.telegram_chat,
                 self.min_length,
                 self.max_gap,
                 self.duplicate_window,
@@ -387,6 +418,10 @@ class SettingsPage(BasePage):
             self.license_no.setText(settings.get_str("pharmacy.license_no"))
             self.cr_no.setText(settings.get_str("pharmacy.cr_no"))
             self.tax_id.setText(settings.get_str("pharmacy.tax_id"))
+            self.daily_branch.setText(settings.get_str("daily_report.branch_name"))
+            self.daily_whatsapp.setText(settings.get_str("daily_report.whatsapp_phone"))
+            self.telegram_token.setText(settings.get_str("daily_report.telegram_bot_token"))
+            self.telegram_chat.setText(settings.get_str("daily_report.telegram_chat_id"))
             self.min_length.setValue(settings.get_int("barcode.min_length", 6))
             self.max_gap.setValue(settings.get_int("barcode.max_gap_ms", 60))
             self.duplicate_window.setValue(settings.get_int("barcode.duplicate_window_ms", 250))
@@ -438,6 +473,10 @@ class SettingsPage(BasePage):
             "pharmacy.license_no": self.license_no.text().strip(),
             "pharmacy.cr_no": self.cr_no.text().strip(),
             "pharmacy.tax_id": self.tax_id.text().strip(),
+            "daily_report.branch_name": self.daily_branch.text().strip(),
+            "daily_report.whatsapp_phone": self.daily_whatsapp.text().strip(),
+            "daily_report.telegram_bot_token": self.telegram_token.text().strip(),
+            "daily_report.telegram_chat_id": self.telegram_chat.text().strip(),
             "barcode.min_length": self.min_length.value(),
             "barcode.max_gap_ms": self.max_gap.value(),
             "barcode.duplicate_window_ms": self.duplicate_window.value(),
