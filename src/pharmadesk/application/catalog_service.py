@@ -42,8 +42,10 @@ from pharmadesk.application.permissions import (
     PURCHASES_POST,
     REPORTS_COST,
     REPORTS_VIEW,
+    SALES_CREATE,
     Actor,
     require,
+    require_any,
 )
 from pharmadesk.application.search import contains as folded_contains
 from pharmadesk.application.stock_queries import (
@@ -52,6 +54,7 @@ from pharmadesk.application.stock_queries import (
     sellable_condition,
     sellable_total,
 )
+from pharmadesk.application.unit_inference import canonical_sub_unit_name
 from pharmadesk.application.unit_pricing import derive_sub_unit, plan_derived_repricing
 from pharmadesk.domain.barcode import (
     BarcodeError,
@@ -1402,6 +1405,90 @@ class CatalogService:
                     "derived_from_unit": reference.name_ar if reference is not None else None,
                     "sub_unit_count": data.sub_unit_count if derived else None,
                 },
+            )
+            return unit.id
+
+    def ensure_sub_unit(
+        self,
+        actor: Actor,
+        product_id: int,
+        unit_name: str,
+        count: int,
+        *,
+        reason: str = "",
+    ) -> int:
+        """Create a quick derived strip/tablet unit once and return its id.
+
+        Designed for the point of sale: a cashier with ``SALES_CREATE`` may set
+        up the strip/tablet count the first time it is needed, without access
+        to the full catalogue editor.  Saving is permanent and idempotent; a
+        later sale sees the ordinary derived unit and never asks again.
+        """
+        require_any(actor, (SALES_CREATE, CATALOGUE_EDIT))
+        canonical = canonical_sub_unit_name(unit_name)
+        if canonical is None:
+            raise ValidationError("الوحدة السريعة المدعومة هي الشريط أو القرص فقط")
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise ValidationError("عدد الوحدات الفرعية يجب أن يكون عددًا صحيحًا")
+        if count < 2:
+            raise ValidationError("عدد الوحدات الفرعية يجب أن يكون 2 على الأقل")
+        with self._db.transaction() as session:
+            product = session.get(Product, product_id)
+            if product is None:
+                raise NotFoundError("الصنف غير موجود")
+            units = list(
+                session.scalars(
+                    select(ProductUnit).where(ProductUnit.product_id == product_id)
+                ).all()
+            )
+            existing = next((unit for unit in units if unit.name_ar == canonical), None)
+            if existing is not None:
+                return existing.id
+            reference = next((unit for unit in units if unit.is_default_sale), None)
+            if reference is None or reference.name_ar == canonical:
+                candidates = [unit for unit in units if unit.name_ar != canonical]
+                reference = (
+                    max(candidates, key=lambda unit: (unit.factor_to_base.amount, -unit.id))
+                    if candidates
+                    else None
+                )
+            if reference is None:
+                raise ValidationError("لا توجد وحدة بيع مرجعية لاحتساب الوحدة الفرعية")
+            factor, retail_price = derive_sub_unit(
+                reference.factor_to_base,
+                reference.retail_price,
+                count,
+            )
+            if factor <= Quantity.zero():
+                raise ValidationError(
+                    "عدد الوحدات الفرعية كبير جدًا: معامل التحويل الناتج يساوي صفرًا"
+                )
+            unit = ProductUnit(
+                product_id=product.id,
+                name_ar=canonical,
+                factor_to_base=factor,
+                retail_price=retail_price,
+                is_default_sale=False,
+                is_default_purchase=False,
+                catalog_source="local",
+            )
+            session.add(unit)
+            session.flush()
+            write_audit(
+                session,
+                actor=actor,
+                action="product_unit.create",
+                entity_type="product_unit",
+                entity_uid=product.uid,
+                after={
+                    "name_ar": unit.name_ar,
+                    "factor_to_base": str(unit.factor_to_base),
+                    "retail_price": str(unit.retail_price),
+                    "derived_from_unit": reference.name_ar,
+                    "sub_unit_count": count,
+                    "quick_setup": True,
+                },
+                reason=reason or "إعداد سريع لوحدة فرعية من شاشة البيع",
             )
             return unit.id
 

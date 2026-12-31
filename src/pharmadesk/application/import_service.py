@@ -29,6 +29,12 @@ from pharmadesk.application.errors import ConflictError, NotFoundError, Validati
 from pharmadesk.application.ids import new_uid
 from pharmadesk.application.permissions import IMPORT_COMMIT, Actor, require
 from pharmadesk.application.stock_ops import apply_stock_delta
+from pharmadesk.application.unit_inference import (
+    STRIP_UNIT,
+    TABLET_UNIT,
+    suggest_sub_unit_count,
+)
+from pharmadesk.application.unit_pricing import derive_sub_unit
 from pharmadesk.domain.barcode import BarcodeError, parse_barcode
 from pharmadesk.domain.clock import Clock, SystemClock
 from pharmadesk.domain.drug import (
@@ -97,7 +103,51 @@ HEADER_ALIASES: dict[str, frozenset[str]] = {
         {"المواد الفعالة", "المادة الفعالة المهيكلة", "ingredients", "active_ingredients"}
     ),
     "barcodes": frozenset({"باركودات إضافية", "باركودات", "barcodes", "extra_barcodes"}),
+    "strips_per_box": frozenset(
+        {
+            "عدد الشرائط بالعلبة",
+            "عدد الشرائط في العلبة",
+            "عدد الشرائط للعلبة",
+            "عدد شرائط العلبة",
+            "الشرائط بالعلبة",
+            "شرائط بالعلبة",
+            "شرائط العلبة",
+            "عدد الشرائط",
+            "strips_per_box",
+            "strips per box",
+            "strips_count",
+            "strip_count",
+            "strip count",
+        }
+    ),
+    "tablets_per_box": frozenset(
+        {
+            "عدد الأقراص بالعلبة",
+            "عدد الاقراص بالعلبة",
+            "عدد الأقراص في العلبة",
+            "عدد الاقراص في العلبة",
+            "عدد الأقراص للعلبة",
+            "عدد الاقراص للعلبة",
+            "عدد أقراص العلبة",
+            "عدد اقراص العلبة",
+            "الأقراص بالعلبة",
+            "الاقراص بالعلبة",
+            "أقراص بالعلبة",
+            "اقراص بالعلبة",
+            "أقراص العلبة",
+            "اقراص العلبة",
+            "عدد الأقراص",
+            "عدد الاقراص",
+            "tablets_per_box",
+            "tablets per box",
+            "tablets_count",
+            "tablet_count",
+            "tablet count",
+        }
+    ),
 }
+
+MAX_SUB_UNIT_COUNT = 999
 
 _REQUIRED_HEADERS = ("name_ar",)
 
@@ -129,6 +179,8 @@ class ParsedProduct:
     storage_conditions: str = ""
     ingredients: str = ""
     barcodes: tuple[str, ...] = ()
+    strips_per_box: int | None = None
+    tablets_per_box: int | None = None
 
     def barcode_values(self) -> tuple[str, ...]:
         """Every barcode in the row, primary first, without duplicates."""
@@ -232,6 +284,24 @@ def _read_table(path: Path) -> tuple[list[object], list[tuple[int, list[object]]
     raise ValidationError("صيغة الملف غير مدعومة؛ المسموح .xlsx أو .csv")
 
 
+def _parse_sub_unit_count(raw: object, label: str) -> tuple[int | None, str]:
+    text = normalize_digits(_cell_text(raw)).strip()
+    if not text:
+        return None, ""
+    try:
+        value = parse_decimal(text)
+    except DomainError:
+        return None, f"{label} غير صالح"
+    if value != value.to_integral_value():
+        return None, f"{label} يجب أن يكون عددًا صحيحًا"
+    count = int(value)
+    if count < 2:
+        return None, f"{label} يجب أن يكون 2 على الأقل"
+    if count > MAX_SUB_UNIT_COUNT:
+        return None, f"{label} أكبر من الحد المسموح ({MAX_SUB_UNIT_COUNT})"
+    return count, ""
+
+
 def _parse_row(
     values: list[object], mapping: dict[str, int]
 ) -> tuple[ParsedProduct | None, str, str]:
@@ -314,6 +384,29 @@ def _parse_row(
         if not expiry_iso:
             return None, "missing_expiry", "الكمية الافتتاحية تتطلب تاريخ صلاحية"
 
+    strips_per_box, strips_error = _parse_sub_unit_count(
+        raw("strips_per_box"), "عدد الشرائط بالعلبة"
+    )
+    if strips_error:
+        return None, "bad_sub_unit_count", strips_error
+    tablets_per_box, tablets_error = _parse_sub_unit_count(
+        raw("tablets_per_box"), "عدد الأقراص بالعلبة"
+    )
+    if tablets_error:
+        return None, "bad_sub_unit_count", tablets_error
+    pack_size_text = compact_text(_cell_text(raw("pack_size")))
+    # An explicit package size such as "3 شرائط" or "20 قرصًا" is structured
+    # data from the sheet, unlike a product name, and may be saved directly.
+    if pack_size_text:
+        if strips_per_box is None:
+            pack_hint = suggest_sub_unit_count(STRIP_UNIT, pack_size_text)
+            if pack_hint is not None and pack_hint <= MAX_SUB_UNIT_COUNT:
+                strips_per_box = pack_hint
+        if tablets_per_box is None:
+            pack_hint = suggest_sub_unit_count(TABLET_UNIT, pack_size_text)
+            if pack_hint is not None and pack_hint <= MAX_SUB_UNIT_COUNT:
+                tablets_per_box = pack_hint
+
     flag_text = _normalize_header(raw("is_prescription"))
     return (
         ParsedProduct(
@@ -336,12 +429,14 @@ def _parse_row(
             expiry_date=expiry_iso,
             is_prescription=flag_text in {"1", "true", "نعم", "yes", "y", "on"},
             route=compact_text(_cell_text(raw("route"))),
-            pack_size=compact_text(_cell_text(raw("pack_size"))),
+            pack_size=pack_size_text,
             atc_code=compact_text(_cell_text(raw("atc_code"))).upper(),
             registration_no=compact_text(_cell_text(raw("registration_no"))),
             storage_conditions=compact_text(_cell_text(raw("storage_conditions"))),
             ingredients=ingredients_text,
             barcodes=tuple(extra_barcodes),
+            strips_per_box=strips_per_box,
+            tablets_per_box=tablets_per_box,
         ),
         "",
         "",
@@ -380,7 +475,23 @@ def _parsed_from_dict(data: dict[str, object]) -> ParsedProduct:
         barcodes=tuple(
             str(item) for item in cast(list[object], data.get("barcodes") or []) if str(item)
         ),
+        strips_per_box=_optional_positive_int(data.get("strips_per_box")),
+        tablets_per_box=_optional_positive_int(data.get("tablets_per_box")),
     )
+
+
+def _optional_positive_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 def _chunks[T](items: Sequence[T], size: int) -> Iterator[Sequence[T]]:
@@ -838,6 +949,19 @@ class ImportService:
             product.registration_no = parsed.registration_no
         if parsed.storage_conditions:
             product.storage_conditions = parsed.storage_conditions
+        if parsed.strips_per_box is not None or parsed.tablets_per_box is not None:
+            units = list(
+                session.scalars(
+                    select(ProductUnit).where(ProductUnit.product_id == product.id)
+                ).all()
+            )
+            reference = next((unit for unit in units if unit.is_default_sale), None)
+            if reference is None and units:
+                reference = max(
+                    units, key=lambda unit: (unit.factor_to_base.amount, -unit.id)
+                )
+            if reference is not None:
+                ImportService._add_explicit_sub_units(session, reference, parsed)
         product.updated_at = utc_now_iso()
         write_audit(
             session,
@@ -871,6 +995,47 @@ class ImportService:
             session.add(manufacturer)
             session.flush()
         return manufacturer.id
+
+    @staticmethod
+    def _add_explicit_sub_units(
+        session: Session, reference: ProductUnit, parsed: ParsedProduct
+    ) -> None:
+        """Create derived strip/tablet units from explicit import columns only."""
+        existing_names = set(
+            session.scalars(
+                select(ProductUnit.name_ar).where(
+                    ProductUnit.product_id == reference.product_id
+                )
+            ).all()
+        )
+        for unit_name, count in (
+            (STRIP_UNIT, parsed.strips_per_box),
+            (TABLET_UNIT, parsed.tablets_per_box),
+        ):
+            if count is None or count < 2:
+                continue
+            if unit_name in existing_names or unit_name == reference.name_ar:
+                continue
+            factor, retail_price = derive_sub_unit(
+                reference.factor_to_base,
+                reference.retail_price,
+                count,
+            )
+            if factor <= Quantity.zero():
+                continue
+            session.add(
+                ProductUnit(
+                    product_id=reference.product_id,
+                    name_ar=unit_name,
+                    factor_to_base=factor,
+                    retail_price=retail_price,
+                    is_default_sale=False,
+                    is_default_purchase=False,
+                    catalog_source="local",
+                )
+            )
+            existing_names.add(unit_name)
+        session.flush()
 
     def _create_product(
         self, session: Session, actor: Actor, job: ImportJob, parsed: ParsedProduct
@@ -916,6 +1081,7 @@ class ImportService:
         )
         session.add(unit)
         session.flush()
+        self._add_explicit_sub_units(session, unit, parsed)
         if parsed.barcode_values():
             for index, code in enumerate(parsed.barcode_values()):
                 parsed_code = parse_barcode(code)

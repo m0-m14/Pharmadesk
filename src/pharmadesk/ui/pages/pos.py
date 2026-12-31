@@ -38,10 +38,17 @@ from pharmadesk.application.permissions import (
     SHIFT_OPEN,
 )
 from pharmadesk.application.sales_service import CheckoutResult, LineBatchPlan, ScanOutcome
+from pharmadesk.application.unit_inference import (
+    QUICK_SUB_UNITS,
+    STRIP_UNIT,
+    canonical_sub_unit_name,
+    suggest_sub_unit_count,
+)
 from pharmadesk.bootstrap.container import AppContainer
 from pharmadesk.domain.cart import Cart, CartItem
 from pharmadesk.domain.money import Money
 from pharmadesk.domain.quantity import Quantity
+from pharmadesk.domain.text import normalize_digits
 from pharmadesk.printing.preview import ReceiptPreviewDialog
 from pharmadesk.printing.service import prepare_sale_receipt
 from pharmadesk.ui.formatting import money_text, qty_text, receipt_method_text
@@ -280,6 +287,115 @@ class QuickCustomerDialog(FormDialog):
         if not ok or customer_id is None:
             return
         self.customer_id = int(customer_id)
+        self.accept()
+
+
+class QuickSubUnitDialog(FormDialog):
+    """Tiny POS dialog to set a strip/tablet count once and save it permanently."""
+
+    def __init__(
+        self,
+        container: AppContainer,
+        product_id: int,
+        unit_name: str,
+        *,
+        suggested_count: int | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        canonical = canonical_sub_unit_name(unit_name) or unit_name
+        if canonical == STRIP_UNIT:
+            title = "إعداد عدد الشرائط"
+            field_label = "عدد الشرائط في العلبة"
+            noun = "الشريط"
+        else:
+            title = "إعداد عدد الأقراص"
+            field_label = "عدد الأقراص في العلبة"
+            noun = "القرص"
+        super().__init__(title, parent)
+        self.container = container
+        self.product_id = int(product_id)
+        self.unit_name = canonical
+        self.saved_unit_id: int | None = None
+        self.setMinimumWidth(320)
+        self.setMaximumWidth(380)
+        self.form_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.count = QLineEdit()
+        self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count.setPlaceholderText("مثال: 3")
+        self.count.setMaxLength(3)
+        self.count_input = self.count
+        initial = (
+            suggested_count
+            if suggested_count is not None and 2 <= suggested_count <= 999
+            else 2
+        )
+        self.count.setText(str(initial))
+        self.count.returnPressed.connect(self.on_accept)
+        form.addRow(field_label, self.count)
+        self.form_host.addLayout(form)
+
+        preset_row = make_flow_bar()
+        preset_row.addWidget(QLabel("اختيار سريع:"))
+        self.preset_buttons: dict[int, QPushButton] = {}
+        self.presets: list[QPushButton] = []
+        for value in (2, 3, 4):
+            button = ghost_button(str(value))
+            button.setMinimumWidth(44)
+            button.clicked.connect(lambda _checked=False, v=value: self._set_preset(v))
+            preset_row.addWidget(button)
+            self.preset_buttons[value] = button
+            self.presets.append(button)
+        self.form_host.addWidget(preset_row)
+
+        if suggested_count is not None:
+            hint_text = (
+                f"مقترح من اسم الصنف: {suggested_count}. "
+                f"سيُحفظ العدد ويُحسب سعر {noun} تلقائيًا."
+            )
+        else:
+            hint_text = f"سيُحفظ العدد نهائيًا ويُحسب سعر {noun} تلقائيًا من سعر العلبة."
+        hint = QLabel(hint_text)
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        self.form_host.addWidget(hint)
+        self.resize(340, 240)
+        self.count.setFocus()
+        self.count.selectAll()
+
+    def _set_preset(self, value: int) -> None:
+        self.count.setText(str(value))
+        self.count.setFocus()
+        self.count.selectAll()
+
+    def on_accept(self) -> None:
+        raw = normalize_digits(self.count.text()).strip()
+        if not raw.isdigit():
+            warning(self, "عدد الوحدات", "أدخل عددًا صحيحًا أكبر من 1.")
+            self.count.setFocus()
+            self.count.selectAll()
+            return
+        count = int(raw)
+        if count < 2 or count > 999:
+            warning(self, "عدد الوحدات", "أدخل عددًا صحيحًا بين 2 و999.")
+            self.count.setFocus()
+            self.count.selectAll()
+            return
+        ok, unit_id = attempt_value(
+            self,
+            lambda: self.container.catalog.ensure_sub_unit(
+                self.container.require_actor(),
+                self.product_id,
+                self.unit_name,
+                count,
+            ),
+        )
+        if not ok or unit_id is None:
+            return
+        self.saved_unit_id = int(unit_id)
         self.accept()
 
 
@@ -695,6 +811,7 @@ class PosPage(BasePage):
         self._shift_open = False
         self._product_units_cache: dict[int, tuple[UnitRow, ...]] = {}
         self._unit_buttons: dict[int, QPushButton] = {}
+        self._quick_unit_buttons: dict[str, QPushButton] = {}
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(160)
@@ -1461,6 +1578,7 @@ class PosPage(BasePage):
     def _refresh_unit_bar(self) -> None:
         self.unit_bar.flow_layout().clear()
         self._unit_buttons.clear()
+        self._quick_unit_buttons.clear()
         item = self._selected_item_silent()
         if item is None:
             self.unit_bar.setVisible(False)
@@ -1486,6 +1604,27 @@ class PosPage(BasePage):
             )
             self.unit_bar.addWidget(button)
             self._unit_buttons[unit.id] = button
+        existing_names = {
+            canonical_sub_unit_name(unit.name_ar)
+            for unit in units
+            if canonical_sub_unit_name(unit.name_ar) is not None
+        }
+        for unit_name in QUICK_SUB_UNITS:
+            if unit_name in existing_names:
+                continue
+            button = ghost_button(unit_name)
+            button.setProperty("quickSubUnit", True)
+            button.setMinimumHeight(32)
+            if unit_name == STRIP_UNIT:
+                tooltip = "إعداد عدد الشرائط في العلبة وحساب سعر الشريط"
+            else:
+                tooltip = "إعداد عدد الأقراص في العلبة وحساب سعر القرص"
+            button.setToolTip(tooltip)
+            button.clicked.connect(
+                lambda _checked=False, name=unit_name: self._configure_sub_unit(name)
+            )
+            self.unit_bar.addWidget(button)
+            self._quick_unit_buttons[unit_name] = button
         self.unit_bar.addStretch(1)
         self.unit_bar.setVisible(True)
 
@@ -1496,6 +1635,38 @@ class PosPage(BasePage):
         units = self._units_for_product(item.product_id)
         if 0 <= index < len(units):
             self._switch_unit(units[index].id)
+
+    def _configure_sub_unit(self, unit_name: str) -> None:
+        item = self._selected_item_silent()
+        if item is None:
+            return
+        product_id = item.product_id
+        suggested: int | None = None
+        ok, detail = attempt_value(
+            self,
+            lambda: self.container.catalog.get_product(product_id, actor=self.actor),
+        )
+        if ok and detail is not None:
+            suggested = suggest_sub_unit_count(
+                unit_name,
+                detail.name_ar,
+                detail.name_en,
+                detail.pack_size,
+            )
+        dialog = QuickSubUnitDialog(
+            self.container,
+            product_id,
+            unit_name,
+            suggested_count=suggested,
+            parent=self,
+        )
+        if not dialog.exec() or dialog.saved_unit_id is None:
+            self.scan.setFocus()
+            return
+        saved_unit_id = dialog.saved_unit_id
+        self._product_units_cache.pop(product_id, None)
+        self._refresh_unit_bar()
+        self._switch_unit(saved_unit_id)
 
     def _switch_unit(self, unit_id: int) -> None:
         item = self._selected_item_silent()
@@ -1722,4 +1893,5 @@ __all__ = [
     "PosPage",
     "ProductPickerDialog",
     "QuickCustomerDialog",
+    "QuickSubUnitDialog",
 ]
